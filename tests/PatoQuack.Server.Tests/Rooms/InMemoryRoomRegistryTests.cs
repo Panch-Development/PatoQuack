@@ -103,36 +103,44 @@ public class InMemoryRoomRegistryTests
     }
 
     [Fact]
-    public async Task Stream_is_exclusive_per_room_and_cleared_on_remove()
+    public async Task Streams_are_per_participant_and_kind()
     {
         await _registry.TryJoinAsync(new Participant("a", "Ana", "sala"), 6);
         await _registry.TryJoinAsync(new Participant("b", "Bia", "sala"), 6);
 
-        Assert.Equal(StreamStartStatus.Started, (await _registry.TryStartStreamAsync("a")).Status);
-        var second = await _registry.TryStartStreamAsync("b");
-        Assert.Equal(StreamStartStatus.AlreadyStreaming, second.Status);
-        Assert.Equal("a", second.CurrentStreamer?.ConnectionId);
+        Assert.True((await _registry.SetStreamAsync("a", StreamKind.Screen, true))!.Changed);
+        Assert.True((await _registry.SetStreamAsync("a", StreamKind.Camera, true))!.Changed);
+        Assert.False((await _registry.SetStreamAsync("a", StreamKind.Camera, true))!.Changed);
+        Assert.True((await _registry.SetStreamAsync("b", StreamKind.Camera, true))!.Changed); // várias pessoas
 
+        // Mutar não apaga o que a pessoa transmite.
+        await _registry.SetMutedAsync("a", true);
         var joined = await _registry.TryJoinAsync(new Participant("c", "Caio", "sala"), 6);
-        Assert.Equal("a", joined.Streamer?.ConnectionId);
+        var ana = joined.ExistingParticipants.Single(p => p.ConnectionId == "a");
+        Assert.True(ana is { Camera: true, Screen: true, Muted: true });
 
-        Assert.Null(await _registry.StopStreamAsync("b"));
+        var stopped = await _registry.SetStreamAsync("a", StreamKind.Camera, false);
+        Assert.True(stopped!.Changed);
+        Assert.True(stopped.Participant is { Camera: false, Screen: true });
+        Assert.Null(await _registry.SetStreamAsync("zz", StreamKind.Screen, true));
         await _registry.RemoveAsync("a");
-        Assert.Equal(StreamStartStatus.Started, (await _registry.TryStartStreamAsync("b")).Status);
-        Assert.Equal(StreamStartStatus.NotInRoom, (await _registry.TryStartStreamAsync("zz")).Status);
+        Assert.Null(await _registry.SetStreamAsync("a", StreamKind.Screen, false));
     }
 
     [Fact]
-    public async Task Concurrent_stream_starts_allow_only_one()
+    public async Task Concurrent_toggles_of_both_kinds_are_not_lost()
     {
-        for (var i = 0; i < 6; i++)
+        await _registry.TryJoinAsync(new Participant("a", "Ana", "sala"), 6);
+        for (var round = 0; round < 50; round++)
         {
-            await _registry.TryJoinAsync(new Participant($"p{i}", $"P{i}", "sala"), 6);
+            await Task.WhenAll(
+                Task.Run(() => _registry.SetStreamAsync("a", StreamKind.Camera, true)),
+                Task.Run(() => _registry.SetStreamAsync("a", StreamKind.Screen, true)),
+                Task.Run(() => _registry.SetMutedAsync("a", round % 2 == 0)));
+            var p = (await _registry.GetAsync("a"))!;
+            Assert.True(p is { Camera: true, Screen: true });
+            await _registry.SetStreamAsync("a", StreamKind.Camera, false);
+            await _registry.SetStreamAsync("a", StreamKind.Screen, false);
         }
-
-        var results = await Task.WhenAll(Enumerable.Range(0, 6)
-            .Select(i => Task.Run(() => _registry.TryStartStreamAsync($"p{i}"))));
-
-        Assert.Single(results, r => r.Status == StreamStartStatus.Started);
     }
 }

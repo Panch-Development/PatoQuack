@@ -7,9 +7,14 @@
 // (connectTo, handleOffer/Answer/IceCandidate, removePeer, setMuted, close e os mesmos eventos)
 // e troque a instância em app.js. A UI não precisa saber qual topologia está em uso.
 //
-// Vídeo (transmissão de tela/câmera): toda conexão nasce com um transceiver de vídeo vazio,
-// em sendrecv. Começar ou parar de transmitir é só sender.replaceTrack(track | null), sem
-// renegociar. Quem transmite aplica o track atual em toda conexão nova (setVideoTrack).
+// Vídeo (transmissão de câmera e de tela, que podem ir juntas): toda conexão nasce com DOIS
+// transceivers de vídeo vazios, em sendrecv e sempre nesta ordem: câmera, depois tela (VIDEO_KINDS).
+// Quem recebe sabe qual é qual pela posição do transceiver. Começar ou parar de transmitir é só
+// sender.replaceTrack(track | null), sem renegociar. Quem transmite aplica os tracks atuais em
+// toda conexão nova (setVideoTrack).
+
+/** Ordem fixa dos transceivers de vídeo (a mesma nos dois lados da conexão). */
+export const VIDEO_KINDS = /** @type {const} */ (['camera', 'screen']);
 
 export class MeshVoiceSession {
   /**
@@ -19,8 +24,8 @@ export class MeshVoiceSession {
    *   iceServers: RTCIceServer[],
    *   onPeerState?: (id: string, state: RTCPeerConnectionState) => void,
    *   onRemoteStream?: (id: string, stream: MediaStream) => void,
-   *   onRemoteVideo?: (id: string, track: MediaStreamTrack) => void,
-   *   videoMaxBitrate?: number,
+   *   onRemoteVideo?: (id: string, kind: 'camera' | 'screen', track: MediaStreamTrack) => void,
+   *   videoMaxBitrate?: { camera: number, screen: number },
    *   preferredVideoCodec?: string | null,
    *   onPeerFailed?: (id: string) => void,
    *   onError?: (id: string, error: unknown) => void,
@@ -30,14 +35,16 @@ export class MeshVoiceSession {
     this.signaling = signaling;
     this.localStream = localStream;
     this.iceServers = iceServers;
-    this.videoMaxBitrate = videoMaxBitrate ?? 0;
+    /** Limite de envio (bps, 0 = sem limite) por tipo. */
+    this.videoMaxBitrate = { camera: 0, screen: 0, ...videoMaxBitrate };
     /** Codec de vídeo a pôr em primeiro na negociação (ex.: 'video/H264'), ou null = padrão. */
     this.preferredVideoCodec = preferredVideoCodec ?? null;
 
-    /** Track de vídeo que estamos transmitindo (ou null). @type {MediaStreamTrack | null} */
-    this.videoTrack = null;
+    /** Tracks que estamos transmitindo, por tipo. @type {{ camera: MediaStreamTrack | null, screen: MediaStreamTrack | null }} */
+    this.videoTracks = { camera: null, screen: null };
     /**
-     * Quem está assistindo nossa transmissão: só essas conexões recebem (e codificam) vídeo.
+     * Quem está assistindo nossa transmissão (câmera e tela juntas): só essas conexões recebem
+     * (e codificam) vídeo.
      * Fica fora dos peers porque o aviso pode chegar antes de a conexão existir.
      * @type {Set<string>}
      */
@@ -127,11 +134,13 @@ export class MeshVoiceSession {
   }
 
   /**
-   * Começa (track) ou para (null) de transmitir vídeo em todas as conexões, sem renegociar.
-   * Conexões criadas depois recebem o mesmo track.
+   * Começa (track) ou para (null) de transmitir câmera ou tela em todas as conexões, sem
+   * renegociar. Conexões criadas depois recebem o mesmo track.
+   * @param {'camera' | 'screen'} kind
+   * @param {MediaStreamTrack | null} track
    */
-  async setVideoTrack(track) {
-    this.videoTrack = track;
+  async setVideoTrack(kind, track) {
+    this.videoTracks[kind] = track;
     await Promise.all([...this.peers.values()].map((peer) => this.#guard(peer.id, () => this.#applyVideo(peer))));
   }
 
@@ -155,12 +164,12 @@ export class MeshVoiceSession {
   }
 
   /**
-   * Muda o limite de envio de vídeo (bps) em todas as conexões, sem renegociar.
+   * Muda o limite de envio de vídeo (bps por tipo) em todas as conexões, sem renegociar.
    * Conexões criadas depois usam o novo valor.
-   * @param {number} bps
+   * @param {{ camera?: number, screen?: number }} bps
    */
   async setVideoMaxBitrate(bps) {
-    this.videoMaxBitrate = bps;
+    this.videoMaxBitrate = { ...this.videoMaxBitrate, ...bps };
     await Promise.all([...this.peers.values()].map((peer) => this.#guard(peer.id, () => this.#applyVideo(peer))));
   }
 
@@ -185,26 +194,38 @@ export class MeshVoiceSession {
           sample.bytesSent += s.bytesSent ?? 0;
           sample.bytesReceived += s.bytesReceived ?? 0;
         } else if (s.type === 'outbound-rtp' && s.kind === 'video') {
-          sample.out = {
-            bytes: s.bytesSent ?? 0,
-            frames: s.framesEncoded ?? 0,
+          // Até dois vídeos por conexão (câmera e tela): bytes e quadros somam; os detalhes
+          // (resolução, codec…) são os do vídeo maior, que é o que pesa.
+          const prev = sample.out;
+          const big = !prev || (s.frameWidth ?? 0) * (s.frameHeight ?? 0) >= (prev.width ?? 0) * (prev.height ?? 0);
+          const detail = big ? {
             width: s.frameWidth, height: s.frameHeight, fps: s.framesPerSecond,
-            limitation: s.qualityLimitationReason,
-            encoder: s.encoderImplementation,
-            codec: codecOf(s),
+            limitation: s.qualityLimitationReason, encoder: s.encoderImplementation, codec: codecOf(s),
+          } : {};
+          sample.out = {
+            ...prev, ...detail,
+            bytes: (prev?.bytes ?? 0) + (s.bytesSent ?? 0),
+            frames: (prev?.frames ?? 0) + (s.framesEncoded ?? 0),
           };
         } else if (s.type === 'inbound-rtp' && s.kind === 'video') {
-          sample.in = {
-            bytes: s.bytesReceived ?? 0,
-            frames: s.framesDecoded ?? 0,
+          const prev = sample.in;
+          const big = !prev || (s.frameWidth ?? 0) * (s.frameHeight ?? 0) >= (prev.width ?? 0) * (prev.height ?? 0);
+          const detail = big ? {
             width: s.frameWidth, height: s.frameHeight, fps: s.framesPerSecond,
-            dropped: s.framesDropped ?? 0,
-            decodeTime: s.totalDecodeTime ?? 0,
-            decoder: s.decoderImplementation,
-            codec: codecOf(s),
+            decoder: s.decoderImplementation, codec: codecOf(s),
+          } : {};
+          sample.in = {
+            ...prev, ...detail,
+            bytes: (prev?.bytes ?? 0) + (s.bytesReceived ?? 0),
+            frames: (prev?.frames ?? 0) + (s.framesDecoded ?? 0),
+            dropped: (prev?.dropped ?? 0) + (s.framesDropped ?? 0),
+            decodeTime: (prev?.decodeTime ?? 0) + (s.totalDecodeTime ?? 0),
           };
         }
       }
+      // Quantos vídeos agora: enviando = sender com track; recebendo = track sem "mudo" (chegam pacotes).
+      if (sample.out) sample.out.videos = VIDEO_KINDS.filter((k) => peer.videoSenders[k]?.track).length;
+      if (sample.in) sample.in.videos = videoTransceivers(peer.pc).filter((t) => !t.receiver.track.muted).length;
       return sample;
     }));
   }
@@ -267,7 +288,8 @@ export class MeshVoiceSession {
       initiator,
       tracksAdded: false,
       audioSender: null,
-      videoSender: null,
+      /** @type {{ camera: RTCRtpSender | null, screen: RTCRtpSender | null }} */
+      videoSenders: { camera: null, screen: null },
       iceRestarted: false,
       pendingCandidates: this.earlyCandidates.get(id) ?? [],
     };
@@ -285,7 +307,9 @@ export class MeshVoiceSession {
     pc.ontrack = (event) => {
       if (event.track.kind === 'video') {
         // Fica "mudo" (sem frames) até o outro lado chamar replaceTrack com um track de verdade.
-        this.events.onRemoteVideo(id, event.track);
+        // Câmera ou tela: pela posição do transceiver entre os de vídeo (ordem de VIDEO_KINDS).
+        const kind = VIDEO_KINDS[videoTransceivers(pc).indexOf(event.transceiver)];
+        if (kind) this.events.onRemoteVideo(id, kind, event.track);
         return;
       }
       const stream = event.streams[0] ?? new MediaStream([event.track]);
@@ -321,21 +345,25 @@ export class MeshVoiceSession {
     }
 
     if (peer.initiator) {
-      // Vem depois do áudio: a offer fica com m-line de áudio e depois a de vídeo.
-      const transceiver = peer.pc.addTransceiver('video', { direction: 'sendrecv' });
-      this.#preferCodec(transceiver);
-      peer.videoSender = transceiver.sender;
+      // Vêm depois do áudio: a offer fica com o m-line de áudio, depois câmera, depois tela.
+      for (const kind of VIDEO_KINDS) {
+        const transceiver = peer.pc.addTransceiver('video', { direction: 'sendrecv' });
+        this.#preferCodec(transceiver);
+        peer.videoSenders[kind] = transceiver.sender;
+      }
     } else {
-      // Quem responde reaproveita o transceiver que a offer criou. Ele nasce 'recvonly';
-      // passamos para 'sendrecv' antes do createAnswer para também poder transmitir.
-      const transceiver = peer.pc.getTransceivers()
-        .find((t) => t.receiver.track?.kind === 'video' && !t.stopped);
-      if (transceiver) {
+      // Quem responde reaproveita os transceivers que a offer criou, na mesma ordem. Eles nascem
+      // 'recvonly'; passamos para 'sendrecv' antes do createAnswer para também poder transmitir.
+      const transceivers = videoTransceivers(peer.pc);
+      VIDEO_KINDS.forEach((kind, i) => {
+        const transceiver = transceivers[i];
+        if (!transceiver) return;
         transceiver.direction = 'sendrecv';
         this.#preferCodec(transceiver);
-        peer.videoSender = transceiver.sender;
-      } else {
-        console.warn(`[mesh] offer de ${peer.id} sem vídeo; transmissão indisponível com esse peer`);
+        peer.videoSenders[kind] = transceiver.sender;
+      });
+      if (transceivers.length < VIDEO_KINDS.length) {
+        console.warn(`[mesh] offer de ${peer.id} com ${transceivers.length} vídeo(s); recarregue a página dos dois lados`);
       }
     }
 
@@ -344,13 +372,18 @@ export class MeshVoiceSession {
     peer.tracksAdded = true;
   }
 
-  /** Aplica o track de vídeo atual (ou null) ao sender e, se der, limita o bitrate. */
+  /** Aplica os tracks de vídeo atuais (ou null) aos senders e, se der, limita o bitrate. */
   async #applyVideo(peer) {
-    const sender = peer.videoSender;
-    if (!sender || peer.pc.connectionState === 'closed') return;
+    if (peer.pc.connectionState === 'closed') return;
+    for (const kind of VIDEO_KINDS) await this.#applyVideoKind(peer, kind);
+  }
+
+  async #applyVideoKind(peer, kind) {
+    const sender = peer.videoSenders[kind];
+    if (!sender) return;
 
     // Só quem está assistindo recebe o vídeo; para os demais o sender fica vazio.
-    const track = this.videoViewers.has(peer.id) ? this.videoTrack : null;
+    const track = this.videoViewers.has(peer.id) ? this.videoTracks[kind] : null;
     if (sender.track !== track) {
       await sender.replaceTrack(track);
     }
@@ -360,7 +393,7 @@ export class MeshVoiceSession {
     // câmera (movimento) mantém o FPS e cai a resolução.
     const preference = track.contentHint === 'detail' || track.contentHint === 'text'
       ? 'maintain-resolution' : 'maintain-framerate';
-    const bitrate = this.videoMaxBitrate;
+    const bitrate = this.videoMaxBitrate[kind];
     try {
       const params = sender.getParameters();
       // Antes da negociação terminar os encodings podem estar vazios; tentamos de novo depois.
@@ -380,7 +413,7 @@ export class MeshVoiceSession {
         await sender.setParameters(retry);
       }
     } catch (err) {
-      console.warn(`[mesh] não foi possível ajustar o envio de vídeo para ${peer.id}`, err);
+      console.warn(`[mesh] não foi possível ajustar o envio de ${kind} para ${peer.id}`, err);
     }
   }
 
@@ -426,7 +459,7 @@ export class MeshVoiceSession {
  *   initiator: boolean,
  *   tracksAdded: boolean,
  *   audioSender: RTCRtpSender | null,
- *   videoSender: RTCRtpSender | null,
+ *   videoSenders: { camera: RTCRtpSender | null, screen: RTCRtpSender | null },
  *   iceRestarted: boolean,
  *   pendingCandidates: RTCIceCandidateInit[],
  * }} Peer
@@ -438,9 +471,14 @@ export class MeshVoiceSession {
  *   timestamp: number,
  *   bytesSent: number,
  *   bytesReceived: number,
- *   out: { bytes: number, frames: number, width?: number, height?: number, fps?: number,
+ *   out: { bytes: number, frames: number, videos: number, width?: number, height?: number, fps?: number,
  *          limitation?: string, encoder?: string, codec?: string } | null,
- *   in: { bytes: number, frames: number, width?: number, height?: number, fps?: number,
+ *   in: { bytes: number, frames: number, videos: number, width?: number, height?: number, fps?: number,
  *         dropped: number, decodeTime: number, decoder?: string, codec?: string } | null,
  * }} PeerStats
  */
+
+/** Transceivers de vídeo da conexão, na ordem dos m-lines (câmera, tela). */
+function videoTransceivers(pc) {
+  return pc.getTransceivers().filter((t) => t.receiver.track?.kind === 'video' && !t.stopped);
+}

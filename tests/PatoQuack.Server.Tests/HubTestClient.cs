@@ -18,8 +18,8 @@ internal sealed class HubTestClient
         Listen("UserJoined", typeof(string), typeof(string));
         Listen("UserLeft", typeof(string));
         Listen("UserMuted", typeof(string), typeof(bool));
-        Listen("StreamStarted", typeof(string), typeof(string));
-        Listen("StreamStopped", typeof(string));
+        Listen("StreamStarted", typeof(string), typeof(string), typeof(string));
+        Listen("StreamStopped", typeof(string), typeof(string));
         Listen("ViewerChanged", typeof(string), typeof(bool));
         Listen("ChatMessage", typeof(ChatMessageDto));
         Listen("UserTyping", typeof(string), typeof(string));

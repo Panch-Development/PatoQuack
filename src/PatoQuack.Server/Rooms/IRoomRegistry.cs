@@ -24,19 +24,10 @@ public interface IRoomRegistry
     Task<Participant?> SetMutedAsync(string connectionId, bool muted);
 
     /// <summary>
-    /// Marca a conexão como quem transmite vídeo na sala dela. No máximo uma por sala:
-    /// a checagem e a marcação são atômicas.
+    /// Liga/desliga a transmissão de um tipo (câmera ou tela) da conexão. Várias pessoas podem
+    /// transmitir ao mesmo tempo. Retorna null se a conexão não está em sala.
     /// </summary>
-    Task<StreamStartResult> TryStartStreamAsync(string connectionId);
-
-    /// <summary>
-    /// Encerra a transmissão da conexão. Retorna o participante se ele estava transmitindo,
-    /// ou null caso contrário (não transmitia, ou não está em sala).
-    /// </summary>
-    Task<Participant?> StopStreamAsync(string connectionId);
-
-    /// <summary>Quem transmite vídeo na sala, ou null se ninguém (ou a sala não existe).</summary>
-    Task<Participant?> GetStreamerAsync(string room);
+    Task<StreamChange?> SetStreamAsync(string connectionId, StreamKind kind, bool on);
 
     /// <summary>Conexões de uma conta (a mesma pessoa pode estar em mais de uma aba).</summary>
     Task<IReadOnlyList<Participant>> GetByUserAsync(string userId);
@@ -45,17 +36,9 @@ public interface IRoomRegistry
     Task<IReadOnlyList<Participant>> GetParticipantsAsync(string room);
 }
 
-public enum StreamStartStatus
-{
-    Started,
-    NotInRoom,
-    AlreadyStreaming,
-}
-
-/// <param name="Status">Resultado.</param>
-/// <param name="Self">Quem pediu para transmitir (null se não estiver em sala).</param>
-/// <param name="CurrentStreamer">Quem já transmite, quando o status é <see cref="StreamStartStatus.AlreadyStreaming"/>.</param>
-public sealed record StreamStartResult(StreamStartStatus Status, Participant? Self, Participant? CurrentStreamer = null);
+/// <param name="Participant">O participante depois da mudança.</param>
+/// <param name="Changed">Se mudou (ligar o que já estava ligado não muda nada).</param>
+public sealed record StreamChange(Participant Participant, bool Changed);
 
 public enum JoinStatus
 {
@@ -64,8 +47,8 @@ public enum JoinStatus
     AlreadyInRoom,
 }
 
-/// <param name="Streamer">Quem transmite vídeo na sala no momento da entrada, ou null.</param>
-public sealed record JoinResult(JoinStatus Status, IReadOnlyList<Participant> ExistingParticipants, Participant? Streamer = null)
+/// <param name="ExistingParticipants">Quem já estava (com o que cada um transmite).</param>
+public sealed record JoinResult(JoinStatus Status, IReadOnlyList<Participant> ExistingParticipants)
 {
     public static JoinResult Full { get; } = new(JoinStatus.RoomFull, []);
     public static JoinResult AlreadyInRoom { get; } = new(JoinStatus.AlreadyInRoom, []);

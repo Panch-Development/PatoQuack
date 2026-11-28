@@ -124,26 +124,32 @@ Regras importantes:
 - **Falha de conexão.** Se uma peer connection vai para `failed`, quem iniciou tenta um ICE restart
   uma vez. Se falhar de novo, a UI avisa que provavelmente falta um servidor TURN.
 
-## Transmissão de vídeo (tela ou câmera)
+## Transmissão de vídeo (câmera e tela)
 
-Uma pessoa por sala pode transmitir a tela ou a câmera (estilo "Go Live"); os demais assistem e a
-voz continua normal para todos.
+Qualquer pessoa da sala pode transmitir a câmera, a tela ou as duas ao mesmo tempo, e várias pessoas
+podem transmitir juntas. Para quem assiste, câmera e tela são **uma transmissão só**: um bloco por
+pessoa, com a tela ocupando o bloco e a câmera pequena num canto, por cima. Cada pessoa arrasta a
+câmera para o canto que preferir (fica salvo no navegador). Um **Assistir** liga as duas.
 
-- **Servidor.** O `RoomRegistry` guarda quem transmite em cada sala (no máximo 1, checado sob o lock
-  da sala). `StartStream()` lança `HubException` se alguém já transmite; senão avisa a sala com
-  `StreamStarted(connId, nome)`. `StopStream()` avisa com `StreamStopped(connId)`. Sair ou cair
-  encerra a transmissão automaticamente. `JoinRoom` retorna `{ participants, streamer }`.
-- **Cliente.** Toda `RTCPeerConnection` nasce com um transceiver de vídeo vazio em `sendrecv`
-  (quem responde muda o transceiver criado pela offer para `sendrecv`). Transmitir é só
-  `sender.replaceTrack(track)` em todas as conexões, sem renegociar; parar é `replaceTrack(null)`.
-  Quem transmite aplica o track atual em toda conexão nova, então quem entra no meio já recebe o
-  vídeo. Fechar o compartilhamento pela barra do navegador (`track.onended`) também encerra.
-- **Bitrate.** Limitado a 2,5 Mbps por conexão (`VIDEO_MAX_BITRATE` em `js/config.js`). Em malha,
-  quem transmite envia uma cópia para cada pessoa: com 5 assistindo, até ~12,5 Mbps de upload.
+- **Servidor.** O registro guarda, por participante, se transmite câmera e/ou tela.
+  `StartStream(kind)` / `StopStream(kind)` (`"camera"` ou `"screen"`) avisam a sala com
+  `StreamStarted(connId, nome, kind)` / `StreamStopped(connId, kind)`. `WatchStream(connId, bool)`
+  avisa só aquela pessoa (`ViewerChanged`). Sair ou cair encerra tudo. `JoinRoom` devolve os
+  participantes com o que cada um transmite.
+- **Cliente.** Toda `RTCPeerConnection` nasce com **dois** transceivers de vídeo vazios em
+  `sendrecv`, sempre na ordem câmera, tela (`VIDEO_KINDS` em `js/mesh.js`); quem recebe sabe qual é
+  qual pela posição. Ligar/desligar é `sender.replaceTrack(track | null)`, sem renegociar, e só para
+  quem está assistindo. Fechar o compartilhamento pela barra do navegador também encerra.
+- **Bitrate.** Cada resolução tem seu limite (`js/config.js`), e o "Upload máximo" (padrão 10 Mbps)
+  é dividido entre quem assiste. Com câmera e tela juntas e sem caber no teto, a tela tem
+  prioridade: a câmera fica com ~1/4 do que cabe por pessoa (`perViewerBitrates` em `js/quality.js`).
+- **Custo.** Em malha, quem transmite codifica e envia uma cópia para cada pessoa que assiste; com
+  câmera e tela, são dois vídeos por pessoa. O painel **Estatísticas da transmissão** mostra quantos
+  vídeos estão indo e o que limita a qualidade (CPU ou banda).
 
-Roteiro manual: três abas na mesma sala, uma clica em **Transmitir tela** e as outras duas veem o
-vídeo. Uma quarta aba entra no meio e também vê. Feche a aba de quem transmite: o player some
-para os outros.
+Roteiro manual: duas abas na mesma sala; uma liga a tela e depois a câmera, a outra clica no bloco
+para assistir e arrasta a câmera para outro canto. Depois a segunda também liga a câmera: cada uma
+vê dois blocos.
 
 ## Contas
 

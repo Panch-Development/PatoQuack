@@ -25,8 +25,8 @@ export class VoiceSignaling {
    *   userJoined: (id: string, name: string) => void,
    *   userLeft: (id: string) => void,
    *   userMuted: (id: string, muted: boolean) => void,
-   *   streamStarted: (id: string, name: string) => void,
-   *   streamStopped: (id: string) => void,
+   *   streamStarted: (id: string, name: string, kind: 'camera' | 'screen') => void,
+   *   streamStopped: (id: string, kind: 'camera' | 'screen') => void,
    *   receiveOffer: (fromId: string, offer: RTCSessionDescriptionInit) => void,
    *   receiveAnswer: (fromId: string, answer: RTCSessionDescriptionInit) => void,
    *   receiveIceCandidate: (fromId: string, candidate: RTCIceCandidateInit) => void,
@@ -56,18 +56,19 @@ export class VoiceSignaling {
 
   /**
    * @returns {Promise<{
-   *   participants: Array<{connectionId: string, name: string, muted: boolean}>,
-   *   streamer: {connectionId: string, name: string} | null,
+   *   participants: Array<{connectionId: string, name: string, muted: boolean, camera: boolean, screen: boolean}>,
    * }>}
    */
   /** Entra na sala. O nome exibido vem da conta (sessão), não do cliente. */
   joinRoom(room) { return this.connection.invoke('JoinRoom', room); }
   leaveRoom() { return this.connection.invoke('LeaveRoom'); }
   setMuted(muted) { return this.connection.invoke('SetMuted', muted); }
-  startStream() { return this.connection.invoke('StartStream'); }
-  stopStream() { return this.connection.invoke('StopStream'); }
-  /** Avisa quem transmite que começamos (true) ou paramos (false) de assistir. */
-  watchStream(watching) { return this.connection.invoke('WatchStream', watching); }
+  /** @param {'camera' | 'screen'} kind */
+  startStream(kind) { return this.connection.invoke('StartStream', kind); }
+  /** @param {'camera' | 'screen'} kind */
+  stopStream(kind) { return this.connection.invoke('StopStream', kind); }
+  /** Avisa `streamerId` que começamos (true) ou paramos (false) de assistir (câmera e tela juntas). */
+  watchStream(streamerId, watching) { return this.connection.invoke('WatchStream', streamerId, watching); }
 
   // Chat de texto (separado da chamada: dá para ler um canal sem entrar na voz dele)
   /** Passa a receber as mensagens do canal (sai do chat anterior). */

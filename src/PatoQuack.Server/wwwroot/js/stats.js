@@ -56,8 +56,9 @@ export function createStatsPanel({ panel, summary, peers, close, getSession, nam
       const receiving = !!(p?.in && s.in && s.in.frames > p.in.frames);
       if (sending) sendingTo++;
 
+      const videos = (n) => (n > 1 ? `${n} vídeos (câmera + tela)` : null);
       const out = !p ? 'medindo…' : !sending ? 'não está enviando' : [
-        size(s.out), fps(s.out), mbps(outBps), impl(s.out.codec, s.out.encoder),
+        videos(s.out.videos), size(s.out), fps(s.out), mbps(outBps), impl(s.out.codec, s.out.encoder),
         s.out.limitation && `limitado por: ${LIMITATION[s.out.limitation] ?? s.out.limitation}`,
       ].filter(Boolean).join(' · ');
 
@@ -66,7 +67,7 @@ export function createStatsPanel({ panel, summary, peers, close, getSession, nam
         const frames = s.in.frames - p.in.frames;
         const decodeMs = frames > 0 ? ((s.in.decodeTime - p.in.decodeTime) * 1000) / frames : 0;
         inText = [
-          size(s.in), fps(s.in), mbps(inBps), impl(s.in.codec, s.in.decoder),
+          videos(s.in.videos), size(s.in), fps(s.in), mbps(inBps), impl(s.in.codec, s.in.decoder),
           `decodificação ${decodeMs.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ms/quadro`,
           `perdidos ${s.in.dropped}`,
         ].filter(Boolean).join(' · ');
@@ -80,6 +81,8 @@ export function createStatsPanel({ panel, summary, peers, close, getSession, nam
       li.dataset.receiving = String(receiving);
       li.dataset.outBps = String(Math.round(outBps));
       li.dataset.inBps = String(Math.round(inBps));
+      li.dataset.outVideos = String(sending ? s.out.videos ?? 1 : 0);
+      li.dataset.inVideos = String(receiving ? s.in.videos ?? 1 : 0);
       const name = document.createElement('strong');
       name.textContent = nameOf(s.id);
       const outLine = document.createElement('span');

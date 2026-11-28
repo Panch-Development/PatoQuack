@@ -155,95 +155,104 @@ public sealed class VoiceHubTests(PatoQuackFactory factory)
     }
 
     [Fact]
-    public async Task StartStream_notifies_room_and_new_joiners_see_the_streamer()
+    public async Task Camera_and_screen_stream_together_and_new_joiners_see_both()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
         await ana.JoinAsync(_room);
         await bia.JoinAsync(_room);
 
-        await ana.Connection.InvokeAsync("StartStream");
-
-        Assert.Equal([ana.Id, "Ana"], await bia.NextAsync("StreamStarted"));
-        Assert.Equal([ana.Id, "Ana"], await ana.NextAsync("StreamStarted"));
+        await ana.Connection.InvokeAsync("StartStream", "screen");
+        Assert.Equal([ana.Id, "Ana", "screen"], await bia.NextAsync("StreamStarted"));
+        Assert.Equal([ana.Id, "Ana", "screen"], await ana.NextAsync("StreamStarted"));
+        await ana.Connection.InvokeAsync("StartStream", "camera");
+        Assert.Equal([ana.Id, "Ana", "camera"], await bia.NextAsync("StreamStarted"));
+        await ana.Connection.InvokeAsync("StartStream", "camera"); // já ligada: não repete o aviso
 
         var caio = await ConnectAsync("Caio");
         var joined = await caio.JoinWithStreamAsync(_room);
-        Assert.Equal(new StreamerDto(ana.Id, "Ana"), joined.Streamer);
+        Assert.Contains(new ParticipantDto(ana.Id, "Ana", false, Camera: true, Screen: true), joined.Participants);
+        Assert.Contains(new ParticipantDto(bia.Id, "Bia", false), joined.Participants);
+
+        // Para só a câmera: a tela continua.
+        await ana.Connection.InvokeAsync("StopStream", "camera");
+        Assert.Equal([ana.Id, "camera"], await bia.NextAsync("StreamStopped"));
+        var dani = await ConnectAsync("Dani");
+        Assert.Contains(new ParticipantDto(ana.Id, "Ana", false, Camera: false, Screen: true), (await dani.JoinWithStreamAsync(_room)).Participants);
+        // O próximo StreamStarted que a Bia recebe é este (o "camera" repetido acima não chegou).
+        await ana.Connection.InvokeAsync("StartStream", "camera");
+        Assert.Equal([ana.Id, "Ana", "camera"], await bia.NextAsync("StreamStarted"));
     }
 
     [Fact]
-    public async Task Only_one_stream_per_room()
+    public async Task Several_people_can_stream_at_the_same_time()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
-        var other = await ConnectAsync("Outro");
+        var caio = await ConnectAsync("Caio");
         await ana.JoinAsync(_room);
         await bia.JoinAsync(_room);
-        await other.JoinAsync(_otherRoom);
+        await caio.JoinAsync(_room);
 
-        await ana.Connection.InvokeAsync("StartStream");
-        var ex = await Assert.ThrowsAsync<HubException>(() => bia.Connection.InvokeAsync("StartStream"));
-        Assert.Contains("Ana já está transmitindo", ex.Message);
-
-        // Outra sala não é afetada.
-        await other.Connection.InvokeAsync("StartStream");
+        await ana.Connection.InvokeAsync("StartStream", "screen");
+        await bia.Connection.InvokeAsync("StartStream", "camera");
+        Assert.Equal([ana.Id, "Ana", "screen"], await caio.NextAsync("StreamStarted"));
+        Assert.Equal([bia.Id, "Bia", "camera"], await caio.NextAsync("StreamStarted"));
     }
 
     [Fact]
-    public async Task StartStream_without_room_is_rejected()
+    public async Task Invalid_kind_or_no_room_is_rejected()
     {
         var client = await ConnectAsync();
-        await Assert.ThrowsAsync<HubException>(() => client.Connection.InvokeAsync("StartStream"));
+        await Assert.ThrowsAsync<HubException>(() => client.Connection.InvokeAsync("StartStream", "screen"));
+        await client.JoinAsync(_room);
+        var ex = await Assert.ThrowsAsync<HubException>(() => client.Connection.InvokeAsync("StartStream", "microfone"));
+        Assert.Contains("inválido", ex.Message);
+        await Assert.ThrowsAsync<HubException>(() => client.Connection.InvokeAsync("StopStream", ""));
     }
 
     [Fact]
-    public async Task StopStream_notifies_room_and_frees_the_slot()
+    public async Task Stopping_what_is_not_streaming_notifies_no_one()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
         await ana.JoinAsync(_room);
         await bia.JoinAsync(_room);
 
-        await ana.Connection.InvokeAsync("StartStream");
-        Assert.Equal([ana.Id, "Ana"], await ana.NextAsync("StreamStarted"));
-        await ana.Connection.InvokeAsync("StopStream");
-        Assert.Equal([ana.Id], await bia.NextAsync("StreamStopped"));
-
-        await bia.Connection.InvokeAsync("StartStream");
-        Assert.Equal([bia.Id, "Bia"], await ana.NextAsync("StreamStarted"));
-
-        // Parar sem estar transmitindo não avisa ninguém.
-        await ana.Connection.InvokeAsync("StopStream");
-        var caio = await ConnectAsync("Caio");
-        Assert.Equal(bia.Id, (await caio.JoinWithStreamAsync(_room)).Streamer?.ConnectionId);
+        await ana.Connection.InvokeAsync("StopStream", "screen"); // não transmitia: nada
+        await ana.Connection.InvokeAsync("StartStream", "camera");
+        await ana.Connection.InvokeAsync("StopStream", "camera");
+        Assert.Equal([ana.Id, "camera"], await bia.NextAsync("StreamStopped"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => bia.NextAsync("StreamStopped"));
     }
 
     [Fact]
-    public async Task Leaving_or_disconnecting_ends_the_stream()
+    public async Task Leaving_or_disconnecting_ends_every_stream()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
         await ana.JoinAsync(_room);
         await bia.JoinAsync(_room);
 
-        await ana.Connection.InvokeAsync("StartStream");
+        await ana.Connection.InvokeAsync("StartStream", "camera");
+        await ana.Connection.InvokeAsync("StartStream", "screen");
         await ana.Connection.InvokeAsync("LeaveRoom");
-        Assert.Equal([ana.Id], await bia.NextAsync("StreamStopped"));
+        Assert.Equal([ana.Id, "camera"], await bia.NextAsync("StreamStopped"));
+        Assert.Equal([ana.Id, "screen"], await bia.NextAsync("StreamStopped"));
 
-        await bia.Connection.InvokeAsync("StartStream");
+        await bia.Connection.InvokeAsync("StartStream", "screen");
         var biaId = bia.Id;
         var caio = await ConnectAsync("Caio");
         await caio.JoinAsync(_room);
         await bia.Connection.StopAsync();
-        Assert.Equal([biaId], await caio.NextAsync("StreamStopped"));
+        Assert.Equal([biaId, "screen"], await caio.NextAsync("StreamStopped"));
 
         var dani = await ConnectAsync("Dani");
-        Assert.Null((await dani.JoinWithStreamAsync(_room)).Streamer);
+        Assert.DoesNotContain((await dani.JoinWithStreamAsync(_room)).Participants, p => p.Camera || p.Screen);
     }
 
     [Fact]
-    public async Task WatchStream_is_relayed_only_to_the_streamer_of_the_same_room()
+    public async Task WatchStream_is_relayed_only_to_that_streamer_in_the_same_room()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
@@ -254,28 +263,29 @@ public sealed class VoiceHubTests(PatoQuackFactory factory)
         await caio.JoinAsync(_room);
         await outsider.JoinAsync(_otherRoom);
 
-        await ana.Connection.InvokeAsync("StartStream");
-        await bia.Connection.InvokeAsync("WatchStream", true);
-        Assert.Equal([bia.Id, true], await ana.NextAsync("ViewerChanged"));
+        await ana.Connection.InvokeAsync("StartStream", "screen");
+        await bia.Connection.InvokeAsync("StartStream", "camera");
+        await caio.Connection.InvokeAsync("WatchStream", ana.Id, true);
+        Assert.Equal([caio.Id, true], await ana.NextAsync("ViewerChanged"));
+        await caio.Connection.InvokeAsync("WatchStream", bia.Id, true);
+        Assert.Equal([caio.Id, true], await bia.NextAsync("ViewerChanged"));
 
-        // Sem efeito: outra sala (sem transmissão lá) e o próprio transmissor.
-        await outsider.Connection.InvokeAsync("WatchStream", true);
-        await ana.Connection.InvokeAsync("WatchStream", true);
+        // Sem efeito: outra sala, o próprio transmissor, quem não transmite, id desconhecido.
+        await outsider.Connection.InvokeAsync("WatchStream", ana.Id, true);
+        await ana.Connection.InvokeAsync("WatchStream", ana.Id, true);
+        await ana.Connection.InvokeAsync("WatchStream", caio.Id, true);
+        await ana.Connection.InvokeAsync("WatchStream", "nao-existe", true);
 
-        // O próximo aviso que a Ana recebe é o do Caio: os dois acima não chegaram.
-        await caio.Connection.InvokeAsync("WatchStream", false);
-        Assert.Equal([caio.Id, false], await ana.NextAsync("ViewerChanged"));
+        // O próximo aviso que a Ana recebe é o da Bia: os de cima não chegaram.
+        await bia.Connection.InvokeAsync("WatchStream", ana.Id, false);
+        Assert.Equal([bia.Id, false], await ana.NextAsync("ViewerChanged"));
     }
 
     [Fact]
-    public async Task WatchStream_without_stream_is_ignored_and_without_room_is_rejected()
+    public async Task WatchStream_without_room_is_rejected()
     {
-        var ana = await ConnectAsync("Ana");
-        await ana.JoinAsync(_room);
-        await ana.Connection.InvokeAsync("WatchStream", true); // ninguém transmite: não faz nada
-
         var lone = await ConnectAsync();
-        await Assert.ThrowsAsync<HubException>(() => lone.Connection.InvokeAsync("WatchStream", true));
+        await Assert.ThrowsAsync<HubException>(() => lone.Connection.InvokeAsync("WatchStream", "x", true));
     }
 
     // ---- infraestrutura --------------------------------------------------

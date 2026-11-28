@@ -46,10 +46,7 @@ public sealed class InMemoryRoomRegistry : IRoomRegistry
                     .ToList();
 
                 room.Members.Add(participant.ConnectionId);
-                var streamer = room.StreamerConnectionId is { } streamerId
-                    ? existing.FirstOrDefault(p => p.ConnectionId == streamerId)
-                    : null;
-                return Task.FromResult(new JoinResult(JoinStatus.Joined, existing, streamer));
+                return Task.FromResult(new JoinResult(JoinStatus.Joined, existing));
             }
         }
     }
@@ -66,10 +63,6 @@ public sealed class InMemoryRoomRegistry : IRoomRegistry
             lock (room)
             {
                 room.Members.Remove(connectionId);
-                if (room.StreamerConnectionId == connectionId)
-                {
-                    room.StreamerConnectionId = null;
-                }
 
                 if (room.Members.Count == 0)
                 {
@@ -99,30 +92,23 @@ public sealed class InMemoryRoomRegistry : IRoomRegistry
         return Task.FromResult<Participant?>(null);
     }
 
-    public Task<StreamStartResult> TryStartStreamAsync(string connectionId)
+    public Task<StreamChange?> SetStreamAsync(string connectionId, StreamKind kind, bool on)
     {
-        if (!_byConnection.TryGetValue(connectionId, out var self)
-            || !_rooms.TryGetValue(self.Room, out var room))
+        while (_byConnection.TryGetValue(connectionId, out var current))
         {
-            return Task.FromResult(new StreamStartResult(StreamStartStatus.NotInRoom, null));
-        }
-
-        lock (room)
-        {
-            if (room.Closed || !room.Members.Contains(connectionId))
+            if (current.IsStreaming(kind) == on)
             {
-                return Task.FromResult(new StreamStartResult(StreamStartStatus.NotInRoom, null));
+                return Task.FromResult<StreamChange?>(new StreamChange(current, false));
             }
 
-            if (room.StreamerConnectionId is { } current)
+            var updated = current.WithStream(kind, on);
+            if (_byConnection.TryUpdate(connectionId, updated, current))
             {
-                var streamer = _byConnection.TryGetValue(current, out var p) ? p : null;
-                return Task.FromResult(new StreamStartResult(StreamStartStatus.AlreadyStreaming, self, streamer));
+                return Task.FromResult<StreamChange?>(new StreamChange(updated, true));
             }
-
-            room.StreamerConnectionId = connectionId;
-            return Task.FromResult(new StreamStartResult(StreamStartStatus.Started, self));
         }
+
+        return Task.FromResult<StreamChange?>(null);
     }
 
     public Task<IReadOnlyList<Participant>> GetByUserAsync(string userId) =>
@@ -131,46 +117,9 @@ public sealed class InMemoryRoomRegistry : IRoomRegistry
     public Task<IReadOnlyList<Participant>> GetParticipantsAsync(string room) =>
         Task.FromResult<IReadOnlyList<Participant>>(_byConnection.Values.Where(p => p.Room == room).ToList());
 
-    public Task<Participant?> GetStreamerAsync(string room)
-    {
-        if (!_rooms.TryGetValue(room, out var state))
-        {
-            return Task.FromResult<Participant?>(null);
-        }
-
-        lock (state)
-        {
-            var streamer = state.StreamerConnectionId is { } id && _byConnection.TryGetValue(id, out var p) ? p : null;
-            return Task.FromResult(streamer);
-        }
-    }
-
-    public Task<Participant?> StopStreamAsync(string connectionId)
-    {
-        if (!_byConnection.TryGetValue(connectionId, out var self)
-            || !_rooms.TryGetValue(self.Room, out var room))
-        {
-            return Task.FromResult<Participant?>(null);
-        }
-
-        lock (room)
-        {
-            if (room.StreamerConnectionId != connectionId)
-            {
-                return Task.FromResult<Participant?>(null);
-            }
-
-            room.StreamerConnectionId = null;
-            return Task.FromResult<Participant?>(self);
-        }
-    }
-
     private sealed class RoomState
     {
         public HashSet<string> Members { get; } = new(StringComparer.Ordinal);
-
-        /// <summary>Conexão que transmite vídeo na sala (no máximo uma), ou null.</summary>
-        public string? StreamerConnectionId { get; set; }
 
         public bool Closed { get; set; }
     }

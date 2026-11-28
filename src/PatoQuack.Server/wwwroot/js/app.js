@@ -11,7 +11,7 @@ import { MeshVoiceSession } from './mesh.js';
 import { VideoPreview } from './preview-dialog.js';
 import {
   bitrateFor, constraintsFor, fillBudgetSelect, fillQualitySelects, loadQuality, loadUploadBudget, normalizeQuality,
-  perViewerBitrate, pickVideoCodec, qualityFromSelects, qualityLabel, saveQuality, saveUploadBudget, uploadEstimate,
+  perViewerBitrates, pickVideoCodec, qualityFromSelects, qualityLabel, saveQuality, saveUploadBudget, uploadEstimate,
 } from './quality.js';
 import { VoiceSignaling } from './signaling.js';
 import { SpeakingDetector } from './speaking.js';
@@ -20,8 +20,14 @@ import { createChat } from './chat.js';
 import { createServersUi } from './servers-ui.js';
 
 const LOCAL_ID = 'local';
-/** Chave do bloco da transmissão no palco (os demais blocos usam o id do participante). */
-const STREAM_KEY = 'stream';
+/** Chave do bloco da transmissão de uma pessoa no palco (os demais blocos usam o id do participante). */
+const STREAM_PREFIX = 'stream:';
+const streamKey = (id) => STREAM_PREFIX + id;
+const isStreamKey = (key) => key?.startsWith(STREAM_PREFIX) ?? false;
+const idOfStreamKey = (key) => key.slice(STREAM_PREFIX.length);
+const KINDS = /** @type {const} */ (['camera', 'screen']);
+/** Cantos possíveis da câmera sobre a tela: top/bottom + left/right. */
+const CAM_CORNERS = ['tl', 'tr', 'bl', 'br'];
 const TOAST_MS = 4000;
 
 // Estado da conexão de cada peer. 'connected' não aparece (só o que precisa de atenção).
@@ -201,20 +207,24 @@ const state = {
   /** @type {MeshVoiceSession | null} */ session: null,
   /** @type {Map<string, {name: string, muted: boolean, conn: string, speaking: boolean, audio?: HTMLAudioElement}>} */
   participants: new Map(),
-  /** Quem transmite vídeo na sala (connectionId do servidor), ou null. @type {{id: string, name: string} | null} */
-  streamer: null,
-  /** Nossa transmissão (tela ou câmera), se estivermos transmitindo. @type {MediaStream | null} */
-  localVideo: null,
-  /** O que estamos transmitindo. @type {'screen' | 'camera' | null} */
-  localVideoKind: null,
-  /** Pedido de transmissão em andamento (seletor de tela aberto, StartStream pendente). */
-  startingStream: false,
+  /**
+   * Quem transmite o quê na sala (connectionId do servidor → nome e tipos), inclusive nós.
+   * Várias pessoas podem transmitir; cada uma, câmera e/ou tela.
+   * @type {Map<string, { name: string, camera: boolean, screen: boolean }>}
+   */
+  streams: new Map(),
+  /** Nossas capturas no ar, por tipo. @type {{ camera: MediaStream | null, screen: MediaStream | null }} */
+  localVideo: { camera: null, screen: null },
+  /** Pedido de transmissão em andamento por tipo (seletor aberto, StartStream pendente). */
+  startingStream: { camera: false, screen: false },
   /** @type {{ mimeType: string | null, reason: string } | null} */
   videoCodec: null,
-  /** Quem assiste: estou recebendo a transmissão de outra pessoa? (só chega vídeo se sim) */
-  watching: false,
-  /** Quem transmite: connectionIds de quem está assistindo (só eles recebem vídeo). */
+  /** Transmissões de outras pessoas que estou assistindo (connectionIds). Só chega vídeo delas. */
+  watching: new Set(),
+  /** Quem transmite (nós): connectionIds de quem está assistindo (só eles recebem câmera e tela). */
   viewers: new Set(),
+  /** Canto da câmera quando ela vai junto com a tela (cada pessoa arrasta para onde preferir). */
+  camCorner: CAM_CORNERS.includes(readPref('voz.camCorner', 'br')) ? readPref('voz.camCorner', 'br') : 'br',
   /** Bipe quando chega mensagem de chat que não está à vista. */
   chatSound: readPref('voz.chatSound', true),
   /** Começar a assistir sozinho quando alguém transmite. */
@@ -225,9 +235,9 @@ const state = {
   uploadBudget: loadUploadBudget(),
   /** Mostrar a prévia antes de transmitir, por tipo. */
   alwaysPreview: { camera: readPref('voz.preview.camera', true), screen: readPref('voz.preview.screen', true) },
-  /** Track de vídeo recebido de cada peer (vazio até alguém transmitir). @type {Map<string, MediaStreamTrack>} */
+  /** Tracks de vídeo recebidos de cada peer, por tipo (vazios até a pessoa transmitir). @type {Map<string, { camera?: MediaStreamTrack, screen?: MediaStreamTrack }>} */
   remoteVideo: new Map(),
-  /** Bloco ampliado no palco (STREAM_KEY ou id de participante), ou null para a grade. @type {string | null} */
+  /** Bloco ampliado no palco (streamKey(id) ou id de participante), ou null para a grade. @type {string | null} */
   focus: null,
   /** Mostrar blocos de quem não tem vídeo (preferência salva). */
   showNonVideo: readPref('voz.showNonVideo', true),
@@ -384,7 +394,23 @@ function paintAvatar(el, name) {
   el.style.background = `hsl(${nameHue(name)} 45% 42%)`;
 }
 
-const isLocalStreamer = () => state.streamer !== null && state.streamer.id === signaling.connectionId;
+/** É a nossa conexão? (ids do servidor) */
+const isSelf = (id) => id === signaling.connectionId;
+/** Tipos que estamos transmitindo agora. */
+const localKinds = () => KINDS.filter((k) => state.localVideo[k] !== null);
+/** Recebo (ou, sendo eu, tenho) o vídeo dessa transmissão? */
+const receives = (id) => isSelf(id) || state.watching.has(id);
+/** "tela e câmera", "tela" ou "câmera". */
+const kindsLabel = (s) => (s.screen && s.camera ? 'tela e câmera' : s.screen ? 'tela' : 'câmera');
+
+/**
+ * Transmissão em destaque no cabeçalho (título, qualidade, janela flutuante, parar de assistir):
+ * a ampliada; sem nenhuma ampliada, a única que houver.
+ */
+function headerStreamId() {
+  if (isStreamKey(state.focus) && state.streams.has(idOfStreamKey(state.focus))) return idOfStreamKey(state.focus);
+  return state.streams.size === 1 ? [...state.streams.keys()][0] : null;
+}
 
 /** connectionId do servidor para um id de participante (o local é guardado como LOCAL_ID). */
 const serverId = (id) => (id === LOCAL_ID ? signaling.connectionId : id);
@@ -398,25 +424,23 @@ function render() {
   renderHeader();
 }
 
-/** Cabeçalho do palco: quem transmite + selo de qualidade/AO VIVO; e os botões de canto. */
+/** Cabeçalho do palco: a transmissão em destaque + selo de qualidade/AO VIVO; e os botões de canto. */
 function renderHeader() {
-  const streamer = state.streamer;
-  ui.streamTitle.hidden = ui.streamBadge.hidden = !streamer;
-  if (streamer) {
-    const local = isLocalStreamer();
-    const name = local ? state.name : streamer.name;
+  const id = headerStreamId();
+  const s = id === null ? null : state.streams.get(id);
+  ui.streamTitle.hidden = ui.streamBadge.hidden = !s;
+  if (s) {
+    const local = isSelf(id);
+    const name = local ? state.name : s.name;
     paintAvatar(ui.streamTitleAvatar, name);
-    // O servidor não informa se a transmissão de outra pessoa é tela ou câmera.
-    ui.streamTitleText.textContent = local && state.localVideoKind
-      ? `Sua ${STREAM_KINDS[state.localVideoKind].label}`
-      : `Transmissão de ${name}`;
+    ui.streamTitleText.textContent = local ? `Sua ${kindsLabel(s)}` : `Transmissão de ${name}`;
   } else {
     ui.streamQuality.textContent = '';
   }
 
-  ui.stopWatchingBtn.hidden = !isWatching();
+  ui.stopWatchingBtn.hidden = !(s && !isSelf(id) && state.watching.has(id));
   ui.pipBtn.hidden = !document.pictureInPictureEnabled;
-  ui.pipBtn.disabled = !streamer || (!isLocalStreamer() && !state.watching);
+  ui.pipBtn.disabled = !s || !receives(id);
   ui.fullscreenBtn.hidden = !(document.fullscreenEnabled || document.webkitFullscreenEnabled);
 }
 
@@ -429,7 +453,8 @@ function renderHeader() {
 /** Menor janela para calcular o FPS exibido (abaixo disso, poucos quadros distorcem a conta). */
 const MIN_FPS_WINDOW_MS = 500;
 
-function startQualityMeter(video) {
+/** Mede o vídeo principal do bloco `key`; o selo mostra só o da transmissão em destaque. */
+function startQualityMeter(video, key) {
   const countsFrames = 'requestVideoFrameCallback' in video;
   let frames = 0;
   let since = performance.now();
@@ -470,7 +495,8 @@ function startQualityMeter(video) {
     frames = 0;
     since = now;
     const res = video.videoHeight ? `${video.videoHeight}p` : '';
-    ui.streamQuality.textContent = res && countsFrames ? `${res} ${fps}FPS` : res;
+    const id = headerStreamId();
+    if (id !== null && streamKey(id) === key) ui.streamQuality.textContent = res && countsFrames ? `${res} ${fps}FPS` : res;
   }, 1000);
 }
 
@@ -482,8 +508,9 @@ async function togglePictureInPicture() {
       await document.exitPictureInPicture();
       return;
     }
-    const video = tiles.get(STREAM_KEY)?.querySelector('video');
-    if (video) await video.requestPictureInPicture();
+    const id = headerStreamId();
+    const video = id === null ? null : tiles.get(streamKey(id))?.querySelector('video.tile-main');
+    if (video?.srcObject) await video.requestPictureInPicture();
   } catch (err) {
     setStatus(`Não foi possível abrir a janela flutuante: ${errorMessage(err)}`, 'warn');
   }
@@ -515,7 +542,7 @@ function renderList() {
   ui.list.replaceChildren(
     ...[...state.participants].map(([id, p]) => {
       const isLocal = id === LOCAL_ID;
-      const isStreaming = state.streamer !== null && state.streamer.id === serverId(id);
+      const isStreaming = state.streams.has(serverId(id));
 
       const li = document.createElement('li');
       li.className = 'participant';
@@ -588,37 +615,31 @@ function renderDock() {
     btn.title = state.muted ? 'Desmutar' : 'Mutar';
   }
 
-  const someoneElse = state.streamer !== null && !isLocalStreamer();
-  for (const kind of ['camera', 'screen']) {
+  // Câmera e tela são independentes: dá para ligar as duas (e outras pessoas também transmitem).
+  for (const kind of KINDS) {
     const { label } = STREAM_KINDS[kind];
-    const mine = state.localVideoKind === kind;
-    const otherKindMine = state.localVideoKind !== null && !mine;
-    const title = mine ? `Parar de transmitir a ${label}`
-      : someoneElse ? `${state.streamer.name} já está transmitindo`
-      : otherKindMine ? 'Pare a transmissão atual primeiro'
-      : `Transmitir ${label}`;
+    const mine = state.localVideo[kind] !== null;
+    const title = mine ? `Parar de transmitir a ${label}` : `Transmitir ${label}`;
     for (const btn of streamButtons[kind]) {
       btn.classList.toggle('on', mine);
       btn.setAttribute('aria-pressed', String(mine));
-      btn.disabled = state.startingStream || otherKindMine || (someoneElse && !mine);
+      btn.disabled = state.startingStream[kind];
       btn.title = title;
       btn.setAttribute('aria-label', title);
     }
   }
 
   // Menu da tela: qualidade e prévia sempre; parar/alterar só enquanto você transmite a tela.
-  const sharingScreen = state.localVideoKind === 'screen';
+  const sharingScreen = state.localVideo.screen !== null;
   ui.menuScreenStop.hidden = ui.menuScreenChange.hidden = ui.menuScreenSep.hidden = !sharingScreen;
 
   renderQuality();
-  preview.setBlocked(state.streamer && !isLocalStreamer()
-    ? `${state.streamer.name} começou a transmitir. Só uma transmissão por vez na sala.`
-    : null);
 
-  ui.streamPanel.hidden = state.localVideoKind === null;
-  if (state.localVideoKind) {
-    const kind = STREAM_KINDS[state.localVideoKind];
-    ui.streamPanelTitle.textContent = kind.title;
+  const kinds = localKinds();
+  ui.streamPanel.hidden = kinds.length === 0;
+  if (kinds.length) {
+    const kind = STREAM_KINDS[state.localVideo.screen ? 'screen' : 'camera'];
+    ui.streamPanelTitle.textContent = kinds.length === 2 ? 'Transmitindo tela e câmera' : kind.title;
     const n = state.viewers.size;
     ui.streamPanelSub.textContent = n === 0 ? 'Ninguém assistindo ainda' : n === 1 ? '1 pessoa assistindo' : `${n} pessoas assistindo`;
     ui.streamPanelIcon.setAttribute('href', kind.icon);
@@ -634,9 +655,9 @@ function renderDock() {
 /** @type {Map<string, HTMLButtonElement>} */
 const tiles = new Map();
 
-/** Blocos exibidos: a transmissão (se houver) e, se a opção estiver ligada, cada participante. */
+/** Blocos exibidos: um por pessoa que transmite e, se a opção estiver ligada, cada participante. */
 function stageKeys() {
-  const keys = state.streamer ? [STREAM_KEY] : [];
+  const keys = [...state.streams.keys()].map(streamKey);
   return state.showNonVideo ? keys.concat([...state.participants.keys()]) : keys;
 }
 
@@ -660,10 +681,11 @@ function renderStage() {
 
   for (const [key, tile] of tiles) {
     if (!keys.includes(key)) {
-      if (key === STREAM_KEY) {
-        const video = tile.querySelector('video');
-        if (document.pictureInPictureElement === video) document.exitPictureInPicture().catch(() => {});
-        video.srcObject = null;
+      if (isStreamKey(key)) {
+        for (const video of tile.querySelectorAll('video')) {
+          if (document.pictureInPictureElement === video) document.exitPictureInPicture().catch(() => {});
+          video.srcObject = null;
+        }
       }
       tile.remove();
       tiles.delete(key);
@@ -673,10 +695,10 @@ function renderStage() {
   for (const key of keys) {
     let tile = tiles.get(key);
     if (!tile) {
-      tile = key === STREAM_KEY ? createStreamTile() : createPersonTile(key);
+      tile = isStreamKey(key) ? createStreamTile(key) : createPersonTile(key);
       tiles.set(key, tile);
     }
-    if (key === STREAM_KEY) updateStreamTile(tile);
+    if (isStreamKey(key)) updateStreamTile(tile, idOfStreamKey(key));
     else updatePersonTile(tile, key);
 
     const focused = state.focus === key;
@@ -715,10 +737,15 @@ function createTile(key, className) {
   tile.className = `tile ${className}`;
   tile.dataset.key = key;
   tile.addEventListener('click', () => {
+    // Acabou de arrastar a câmera sobre a tela: não é um clique no bloco.
+    if (tile.dataset.dragged) return;
     // Transmissão que ainda não assistimos: o clique começa a assistir (ampliar é o próximo clique).
-    if (key === STREAM_KEY && state.streamer && !isLocalStreamer() && !state.watching) {
-      setWatching(true);
-      return;
+    if (isStreamKey(key)) {
+      const id = idOfStreamKey(key);
+      if (state.streams.has(id) && !isSelf(id) && !state.watching.has(id)) {
+        setWatching(id, true);
+        return;
+      }
     }
     // Com o chat aberto, clicar numa miniatura amplia o bloco e recolhe o chat.
     if (state.chatMode) {
@@ -773,12 +800,25 @@ function updatePersonTile(tile, id) {
   tile.setAttribute('aria-label', parts.join(', '));
 }
 
-function createStreamTile() {
-  const tile = createTile(STREAM_KEY, 'stream-tile');
-  const video = document.createElement('video');
-  video.autoplay = true;
-  video.playsInline = true;
-  video.muted = true;
+/**
+ * Bloco da transmissão de uma pessoa: um vídeo principal (a tela; ou a câmera, se só ela) e, com
+ * as duas no ar, a câmera pequena num canto, por cima da tela (arrastável para outro canto).
+ */
+function createStreamTile(key) {
+  const tile = createTile(key, 'stream-tile');
+  const newVideo = (className) => {
+    const video = document.createElement('video');
+    video.className = className;
+    video.autoplay = true;
+    video.playsInline = true;
+    video.muted = true;
+    return video;
+  };
+  const main = newVideo('tile-main');
+  const cam = newVideo('tile-cam');
+  cam.hidden = true;
+  cam.title = 'Arraste para outro canto';
+  enableCamDrag(tile, cam);
   const live = document.createElement('span');
   live.className = 'tile-live';
   live.textContent = 'AO VIVO';
@@ -789,32 +829,80 @@ function createStreamTile() {
   label.append(name);
   const idle = document.createElement('span');
   idle.className = 'tile-idle';
-  idle.append(icon('i-screen'), document.createTextNode('Clique para assistir'));
-  tile.append(video, idle, live, label);
-  startQualityMeter(video);
+  const idleText = document.createElement('span');
+  idleText.textContent = 'Clique para assistir';
+  idle.append(icon('i-screen'), idleText);
+  tile.append(main, cam, idle, live, label);
+  startQualityMeter(main, key);
   return tile;
 }
 
-function updateStreamTile(tile) {
-  const streamer = state.streamer;
-  const local = isLocalStreamer();
-  const name = local ? 'Você está transmitindo' : streamer.name;
-  tile.querySelector('.tile-name').textContent = name;
-  const idle = !local && !state.watching;
-  tile.classList.toggle('idle', idle);
-  tile.setAttribute('aria-label', local ? 'Sua transmissão, ao vivo'
-    : idle ? `Transmissão de ${streamer.name}, ao vivo. Clique para assistir` : `Transmissão de ${streamer.name}, ao vivo`);
-  if (idle) tile.title = 'Assistir transmissão';
+function updateStreamTile(tile, id) {
+  const s = state.streams.get(id);
+  const local = isSelf(id);
+  const show = receives(id);
+  const mainKind = s.screen ? 'screen' : 'camera';
+  const overlay = s.screen && s.camera;
 
-  setVideoSource(tile.querySelector('video'), idle ? null : streamSource());
+  tile.querySelector('.tile-name').textContent = local ? 'Você está transmitindo' : s.name;
+  tile.classList.toggle('idle', !show);
+  tile.dataset.corner = state.camCorner;
+  tile.querySelector('.tile-idle use')?.setAttribute('href', mainKind === 'screen' ? '#i-screen' : '#i-camera');
+  const what = kindsLabel(s);
+  tile.setAttribute('aria-label', local ? `Sua transmissão (${what}), ao vivo`
+    : !show ? `Transmissão de ${s.name} (${what}), ao vivo. Clique para assistir` : `Transmissão de ${s.name} (${what}), ao vivo`);
+  if (!show) tile.title = 'Assistir transmissão';
+
+  setVideoSource(tile.querySelector('.tile-main'), show ? streamSource(id, mainKind) : null);
+  const cam = tile.querySelector('.tile-cam');
+  const camSource = show && overlay ? streamSource(id, 'camera') : null;
+  setVideoSource(cam, camSource);
+  cam.hidden = camSource === null;
 }
 
-/** Vídeo da transmissão atual: quem transmite vê a própria prévia; os demais, o track recebido. */
-function streamSource() {
-  if (!state.streamer) return null;
-  if (isLocalStreamer()) return state.localVideo;
-  const remoteTrack = state.remoteVideo.get(state.streamer.id);
-  return remoteTrack ? new MediaStream([remoteTrack]) : null;
+/** Vídeo de um tipo da transmissão: quem transmite vê a própria captura; os demais, o track recebido. */
+function streamSource(id, kind) {
+  if (isSelf(id)) return state.localVideo[kind];
+  const track = state.remoteVideo.get(id)?.[kind];
+  return track ? new MediaStream([track]) : null;
+}
+
+/**
+ * Arrastar a câmera (sobre a tela) para outro canto do bloco. Solta no canto mais próximo de onde
+ * o ponteiro parou; vale para todas as transmissões e fica salvo neste navegador.
+ */
+function enableCamDrag(tile, cam) {
+  cam.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || cam.hidden) return;
+    e.preventDefault();
+    const start = { x: e.clientX, y: e.clientY };
+    let moved = false;
+    cam.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      const dx = ev.clientX - start.x;
+      const dy = ev.clientY - start.y;
+      if (!moved && Math.hypot(dx, dy) < 5) return;
+      moved = true;
+      cam.classList.add('dragging');
+      cam.style.translate = `${dx}px ${dy}px`;
+    };
+    const end = (ev) => {
+      cam.removeEventListener('pointermove', move);
+      cam.removeEventListener('pointerup', end);
+      cam.removeEventListener('pointercancel', end);
+      cam.classList.remove('dragging');
+      cam.style.translate = '';
+      if (!moved || ev.type === 'pointercancel') return;
+      // O clique que vem logo depois do arrasto não deve ampliar/reduzir o bloco.
+      tile.dataset.dragged = '1';
+      setTimeout(() => { delete tile.dataset.dragged; }, 0);
+      const r = tile.getBoundingClientRect();
+      setCamCorner((ev.clientY < r.top + r.height / 2 ? 't' : 'b') + (ev.clientX < r.left + r.width / 2 ? 'l' : 'r'));
+    };
+    cam.addEventListener('pointermove', move);
+    cam.addEventListener('pointerup', end);
+    cam.addEventListener('pointercancel', end);
+  });
 }
 
 /** Troca a fonte do <video> só se o track mudou (trocar à toa reinicia a imagem). */
@@ -828,27 +916,40 @@ function setVideoSource(video, source) {
   }
 }
 
+function setCamCorner(corner) {
+  if (!CAM_CORNERS.includes(corner)) return;
+  state.camCorner = corner;
+  writePref('voz.camCorner', corner);
+  renderStage();
+}
+
 // ---- cartão de prévia de quem transmite ----------------------------------------
 
 /** Só quem está transmitindo tem cartão. */
 function hasStreamCard(id) {
-  return state.streamer !== null && state.participants.has(id) && state.streamer.id === serverId(id);
+  return state.participants.has(id) && state.streams.has(serverId(id));
 }
 
+/** Pessoa do cartão aberto (id de participante), para o botão "Assistir". */
+let cardId = null;
+
 function fillStreamCard(id) {
+  cardId = id;
   const p = state.participants.get(id);
+  const sid = serverId(id);
+  const s = state.streams.get(sid);
   const local = id === LOCAL_ID;
   paintAvatar(ui.streamCardAvatar, p.name);
   ui.streamCardName.textContent = local ? `${p.name} (você)` : p.name;
 
   // Quem não assiste não recebe vídeo: a prévia só existe para quem já assiste (ou transmite).
-  const receives = local || state.watching;
-  const source = receives ? streamSource() : null;
+  const gets = receives(sid);
+  const source = gets && s ? streamSource(sid, s.screen ? 'screen' : 'camera') : null;
   setVideoSource(ui.streamCardVideo, source);
   ui.streamCardWaiting.hidden = source !== null;
-  ui.streamCardWaiting.textContent = receives ? 'Conectando vídeo…' : 'Clique em Assistir para ver';
+  ui.streamCardWaiting.textContent = gets ? 'Conectando vídeo…' : 'Clique em Assistir para ver';
 
-  const enlarged = state.watching && state.focus === STREAM_KEY;
+  const enlarged = state.watching.has(sid) && state.focus === streamKey(sid);
   ui.streamCardWatch.hidden = local;
   ui.streamCardWatch.disabled = enlarged;
   ui.streamCardWatchLabel.textContent = enlarged ? 'Assistindo' : 'Assistir transmissão';
@@ -858,12 +959,14 @@ function fillStreamCard(id) {
 /** "Assistir transmissão" do cartão: começa a receber e amplia no palco. */
 function watchStream() {
   hoverCard.hide();
-  if (!state.streamer) return;
-  setWatching(true);
+  const sid = cardId === null ? null : serverId(cardId);
+  if (sid === null || !state.streams.has(sid)) return;
+  setWatching(sid, true);
   if (state.chatMode) setChatOpen(false, { render: false });
-  state.focus = STREAM_KEY;
+  state.focus = streamKey(sid);
   renderStage();
-  const tile = tiles.get(STREAM_KEY);
+  renderHeader();
+  const tile = tiles.get(streamKey(sid));
   if (!tile) return;
   tile.focus({ preventScroll: true });
   // Na tela estreita o palco fica abaixo da lista.
@@ -872,35 +975,44 @@ function watchStream() {
 
 // ---- transmissão de vídeo -------------------------------------------------
 
-function setStreamer(streamer) {
-  const changed = state.streamer?.id !== streamer?.id;
-  state.streamer = streamer;
-  if (changed) {
-    // Transmissão nova (ou nenhuma): ninguém está assistindo até escolher de novo.
-    state.watching = false;
-    state.viewers.clear();
-  }
-  render(); // lista (selo AO VIVO), botões e palco
-  if (changed && streamer && !isLocalStreamer() && state.autoWatch) setWatching(true);
+/**
+ * Liga/desliga um tipo (câmera/tela) da transmissão de `id` (servidor). Quem para tudo deixa de
+ * transmitir: na próxima vez, cada pessoa escolhe assistir de novo.
+ */
+function setStream(id, name, kind, on) {
+  const before = state.streams.get(id);
+  const next = { name: name ?? before?.name ?? '…', camera: false, screen: false, ...before, [kind]: on };
+  if (name) next.name = name;
+  const was = !!before;
+  const now = next.camera || next.screen;
+  if (now) state.streams.set(id, next);
+  else state.streams.delete(id);
+  if (!now && !isSelf(id)) forgetWatching(id);
+  render(); // lista (selo AO VIVO), botões, palco e cabeçalho
+  if (!was && now && !isSelf(id) && state.autoWatch) setWatching(id, true);
 }
 
-/** Estou assistindo a transmissão de outra pessoa? */
-const isWatching = () => state.streamer !== null && !isLocalStreamer() && state.watching;
+/** Para de considerar que assistimos `id` (a transmissão acabou ou a pessoa saiu). */
+function forgetWatching(id) {
+  state.watching.delete(id);
+  const tile = tiles.get(streamKey(id));
+  if (document.pictureInPictureElement && tile?.contains(document.pictureInPictureElement)) {
+    document.exitPictureInPicture().catch(() => {});
+  }
+  if (state.focus === streamKey(id)) state.focus = null;
+}
 
 /**
- * Começa/para de assistir a transmissão de outra pessoa. Quem transmite só envia (e codifica)
- * vídeo para quem avisou que está assistindo.
+ * Começa/para de assistir a transmissão de outra pessoa (câmera e tela juntas). Quem transmite só
+ * envia (e codifica) vídeo para quem avisou que está assistindo.
  */
-async function setWatching(watching) {
-  if (!state.streamer || isLocalStreamer() || state.watching === watching) return;
-  state.watching = watching;
-  if (!watching) {
-    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
-    if (state.focus === STREAM_KEY) state.focus = null;
-  }
+async function setWatching(id, watching) {
+  if (!state.streams.has(id) || isSelf(id) || state.watching.has(id) === watching) return;
+  if (watching) state.watching.add(id);
+  else forgetWatching(id);
   render();
   try {
-    await signaling.watchStream(watching);
+    await signaling.watchStream(id, watching);
   } catch (err) {
     setStatus(`Não foi possível ${watching ? 'começar a assistir' : 'parar de assistir'}: ${errorMessage(err)}`, 'warn');
   }
@@ -909,38 +1021,34 @@ async function setWatching(watching) {
 function setAutoWatch(on) {
   state.autoWatch = on;
   writePref('voz.autoWatch', on);
-  if (on) setWatching(true);
+  if (on) for (const id of state.streams.keys()) setWatching(id, true);
 }
 
-function onRemoteVideo(id, track) {
-  state.remoteVideo.set(id, track);
-  if (state.streamer?.id === id) renderStage();
+function onRemoteVideo(id, kind, track) {
+  state.remoteVideo.set(id, { ...state.remoteVideo.get(id), [kind]: track });
+  if (state.streams.has(id)) renderStage();
 }
 
-/** Botões de câmera/tela: ligam a transmissão daquele tipo ou, se já é a nossa, desligam. */
+/** Botões de câmera/tela: ligam a transmissão daquele tipo ou, se já está no ar, desligam. */
 function toggleStream(kind) {
-  if (state.localVideoKind === kind) stopStream();
+  if (state.localVideo[kind]) stopStream(kind);
   else startStream(kind);
 }
 
 /** @param {'screen' | 'camera'} kind */
 async function startStream(kind) {
-  if (!state.session || state.localVideo || state.startingStream) return;
-  if (state.streamer && !isLocalStreamer()) {
-    setStatus(`${state.streamer.name} já está transmitindo.`, 'warn');
-    return;
-  }
+  if (!state.session || state.localVideo[kind] || state.startingStream[kind]) return;
 
-  state.startingStream = true;
+  state.startingStream[kind] = true;
   renderDock();
+  const done = () => { state.startingStream[kind] = false; renderDock(); };
   let media;
   try {
-    // Pede a mídia primeiro (o seletor precisa do clique); só depois reserva a vez no servidor,
-    // para não avisar a sala de uma transmissão que o usuário cancelou no seletor.
+    // Pede a mídia primeiro (o seletor precisa do clique); só depois avisa o servidor, para não
+    // anunciar à sala uma transmissão que o usuário cancelou no seletor.
     media = await captureVideo(kind);
   } catch (err) {
-    state.startingStream = false;
-    renderDock();
+    done();
     if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
       setStatus(`Não foi possível capturar ${kind === 'screen' ? 'a tela' : 'a câmera'}: ${errorMessage(err)}`, 'error');
     }
@@ -951,14 +1059,12 @@ async function startStream(kind) {
     media = await previewCapture(kind, media);
     if (!media) {
       // Cancelou a prévia (ou saiu da sala com ela aberta): nada foi enviado à sala.
-      state.startingStream = false;
-      renderDock();
+      done();
       return;
     }
-    if (!state.inRoom || !state.session || (state.streamer && !isLocalStreamer())) {
+    if (!state.inRoom || !state.session) {
       media.getTracks().forEach((t) => t.stop());
-      state.startingStream = false;
-      renderDock();
+      done();
       return;
     }
   }
@@ -967,57 +1073,64 @@ async function startStream(kind) {
   track.contentHint = kind === 'screen' ? 'detail' : 'motion';
 
   try {
-    await signaling.startStream();
+    await signaling.startStream(kind);
   } catch (err) {
     media.getTracks().forEach((t) => t.stop());
-    state.startingStream = false;
-    renderDock();
+    done();
     setStatus(`Não foi possível transmitir: ${errorMessage(err)}`, 'error');
     return;
   }
 
-  state.startingStream = false;
+  state.startingStream[kind] = false;
   if (!state.inRoom || !state.session) {
     // Saímos da sala enquanto o servidor respondia.
     media.getTracks().forEach((t) => t.stop());
+    renderDock();
     return;
   }
 
-  state.localVideo = media;
-  state.localVideoKind = kind;
+  state.localVideo[kind] = media;
   // "Parar compartilhamento" na barra do navegador (ou a câmera desconectada) também encerra.
-  track.onended = () => stopStream();
+  track.onended = () => stopStream(kind);
   // StreamStarted também chega para nós; marcamos já para a prévia aparecer sem esperar.
-  setStreamer({ id: signaling.connectionId, name: state.name });
+  setStream(signaling.connectionId, state.name, kind, true);
   await applyStreamBitrate();
-  await state.session.setVideoTrack(track);
+  await state.session.setVideoTrack(kind, track);
   setStatus(`Você está transmitindo ${kind === 'screen' ? 'a tela' : 'a câmera'}.`);
 }
 
-async function stopStream({ notifyServer = true } = {}) {
-  const media = state.localVideo;
+/** Para um tipo da nossa transmissão (o outro, se estiver no ar, continua). */
+async function stopStream(kind, { notifyServer = true } = {}) {
+  const media = state.localVideo[kind];
   if (!media) return;
-  state.localVideo = null;
-  state.localVideoKind = null;
+  state.localVideo[kind] = null;
 
   for (const t of media.getTracks()) {
     t.onended = null;
     t.stop();
   }
-  await state.session?.setVideoTrack(null);
-  // Próxima transmissão começa sem ninguém assistindo (cada pessoa escolhe de novo).
-  await state.session?.clearVideoViewers();
-  state.viewers.clear();
-  if (isLocalStreamer()) setStreamer(null);
+  await state.session?.setVideoTrack(kind, null);
+  if (localKinds().length === 0) {
+    // Próxima transmissão começa sem ninguém assistindo (cada pessoa escolhe de novo).
+    await state.session?.clearVideoViewers();
+    state.viewers.clear();
+  }
+  if (signaling.connectionId) setStream(signaling.connectionId, state.name, kind, false);
   else render();
+  await applyStreamBitrate(); // o que sobrou fica com o teto todo
 
   if (notifyServer && signaling.isConnected) {
     try {
-      await signaling.stopStream();
+      await signaling.stopStream(kind);
     } catch (err) {
       log(`Não foi possível avisar a sala do fim da transmissão: ${errorMessage(err)}`, 'warn');
     }
   }
+}
+
+/** Para câmera e tela juntas (cada uma solta a captura na hora, antes de qualquer espera). */
+async function stopAllStreams(options) {
+  await Promise.all(KINDS.map((kind) => stopStream(kind, options)));
 }
 
 /** Captura a tela (seletor do navegador) ou a câmera escolhida. */
@@ -1069,14 +1182,13 @@ async function previewCapture(kind, media) {
  * nem renegociar: é o mesmo replaceTrack usado para começar/parar.
  */
 async function replaceLocalVideo(media, kind) {
-  const old = state.localVideo;
+  const old = state.localVideo[kind];
   const [track] = media.getVideoTracks();
   track.contentHint = kind === 'screen' ? 'detail' : 'motion';
-  track.onended = () => stopStream();
+  track.onended = () => stopStream(kind);
 
-  state.localVideo = media;
-  state.localVideoKind = kind;
-  await state.session?.setVideoTrack(track);
+  state.localVideo[kind] = media;
+  await state.session?.setVideoTrack(kind, track);
   for (const t of old?.getTracks() ?? []) {
     t.onended = null;
     t.stop();
@@ -1087,7 +1199,7 @@ async function replaceLocalVideo(media, kind) {
 /** "Alterar a transmissão": abre o seletor de novo e troca a tela sem parar a transmissão. */
 async function changeScreen() {
   closeAllMenus();
-  if (state.localVideoKind !== 'screen') return;
+  if (!state.localVideo.screen) return;
   let media;
   try {
     media = await captureVideo('screen');
@@ -1097,7 +1209,7 @@ async function changeScreen() {
     }
     return; // cancelou o seletor: segue transmitindo a tela anterior
   }
-  if (state.localVideoKind !== 'screen') {
+  if (!state.localVideo.screen) {
     // A transmissão acabou enquanto o seletor estava aberto.
     media.getTracks().forEach((t) => t.stop());
     return;
@@ -1110,7 +1222,7 @@ async function changeScreen() {
 async function selectCamera(deviceId) {
   state.cameraId = deviceId || null;
   saveDevice('videoinput', state.cameraId);
-  if (state.localVideoKind !== 'camera') return;
+  if (!state.localVideo.camera) return;
   try {
     let media;
     try {
@@ -1119,10 +1231,10 @@ async function selectCamera(deviceId) {
       // Em muitos celulares só uma câmera pode ficar aberta: solta a atual e tenta de novo
       // (quem assiste vê a imagem congelar por um instante).
       if (err?.name !== 'NotReadableError') throw err;
-      state.localVideo?.getVideoTracks().forEach((t) => { t.onended = null; t.stop(); });
+      state.localVideo.camera?.getVideoTracks().forEach((t) => { t.onended = null; t.stop(); });
       media = await captureVideo('camera');
     }
-    if (state.localVideoKind !== 'camera') {
+    if (!state.localVideo.camera) {
       media.getTracks().forEach((t) => t.stop());
       return;
     }
@@ -1131,7 +1243,7 @@ async function selectCamera(deviceId) {
   } catch (err) {
     setStatus(`Não foi possível trocar a câmera: ${errorMessage(err)}`, 'error');
     // Se a câmera anterior já foi solta, não há mais o que transmitir: encerra de vez.
-    if (state.localVideo?.getVideoTracks().every((t) => t.readyState === 'ended')) await stopStream();
+    if (state.localVideo.camera?.getVideoTracks().every((t) => t.readyState === 'ended')) await stopStream('camera');
   }
 }
 
@@ -1174,7 +1286,7 @@ signaling.setHandlers({
       renderDock();
     }
     state.session?.setPeerVideoEnabled(id, false);
-    if (state.streamer?.id === id) setStreamer(null);
+    if (state.streams.delete(id)) forgetWatching(id);
     state.session?.removePeer(id);
     removeParticipant(id);
     chat.forget(id);
@@ -1186,12 +1298,14 @@ signaling.setHandlers({
   userMuted(id, muted) {
     if (state.participants.has(id)) upsertParticipant(id, { muted });
   },
-  streamStarted(id, name) {
-    if (!state.inRoom) return;
-    setStreamer({ id, name });
-    if (id !== signaling.connectionId) {
-      setStatus(`${name} começou a transmitir`);
-      callSystem(`${name} começou a transmitir`);
+  streamStarted(id, name, kind) {
+    if (!state.inRoom || !KINDS.includes(kind)) return;
+    if (state.streams.get(id)?.[kind]) return; // já sabíamos (ex.: a nossa, marcada ao começar)
+    setStream(id, name, kind, true);
+    if (!isSelf(id)) {
+      const what = `${name} começou a transmitir a ${STREAM_KINDS[kind].label}`;
+      setStatus(what);
+      callSystem(what);
     }
   },
   chatMessage(message) {
@@ -1214,20 +1328,21 @@ signaling.setHandlers({
     if (state.chatChannel) chat.onTyping(id, name);
   },
   viewerChanged(id, watching) {
-    if (!isLocalStreamer()) return; // a transmissão acabou no caminho
+    if (localKinds().length === 0) return; // a transmissão acabou no caminho
     if (watching) state.viewers.add(id);
     else state.viewers.delete(id);
     state.session?.setPeerVideoEnabled(id, watching);
     applyStreamBitrate(); // o teto de upload é dividido entre quem assiste
     renderDock();
   },
-  streamStopped(id) {
-    if (state.streamer?.id !== id) return;
-    const { name } = state.streamer;
-    setStreamer(null);
-    if (id !== signaling.connectionId) {
-      log(`${name} parou de transmitir`);
-      callSystem(`${name} parou de transmitir`);
+  streamStopped(id, kind) {
+    const s = state.streams.get(id);
+    if (!s?.[kind]) return;
+    setStream(id, null, kind, false);
+    if (!isSelf(id)) {
+      const what = `${s.name} parou de transmitir a ${STREAM_KINDS[kind].label}`;
+      log(what);
+      callSystem(what);
     }
   },
   receiveOffer(fromId, offer) {
@@ -1398,7 +1513,8 @@ function createSession() {
     },
     onRemoteStream: attachRemoteStream,
     onRemoteVideo,
-    videoMaxBitrate: bitrateFor(state.quality.camera), // trocado ao começar cada transmissão
+    // Trocado ao começar/parar cada transmissão e quando alguém começa/para de assistir.
+    videoMaxBitrate: { camera: bitrateFor(state.quality.camera), screen: bitrateFor(state.quality.screen) },
     preferredVideoCodec: state.videoCodec?.mimeType ?? null,
     onPeerFailed(id) {
       const name = state.participants.get(id)?.name ?? id;
@@ -1421,11 +1537,13 @@ async function enterRoom() {
   log(`Codec de vídeo: ${state.videoCodec.reason}`);
   state.session = createSession();
 
-  const { participants: existing, streamer } = await signaling.joinRoom(Number(state.room));
-  // StreamStarted pode ter chegado antes da resposta; a resposta é o retrato no momento da entrada.
-  if (streamer && !state.streamer) setStreamer({ id: streamer.connectionId, name: streamer.name });
+  const { participants: existing } = await signaling.joinRoom(Number(state.room));
   for (const p of existing) {
     upsertParticipant(p.connectionId, { name: p.name, muted: p.muted });
+    // Retrato do que cada um transmitia na entrada (StreamStarted pode ter chegado antes: somar).
+    for (const kind of KINDS) {
+      if (p[kind] && !state.streams.get(p.connectionId)?.[kind]) setStream(p.connectionId, p.name, kind, true);
+    }
   }
   if (state.muted) await signaling.setMuted(true);
 
@@ -1536,11 +1654,11 @@ function placeChannelExtras() {
 
 function resetSession() {
   // O servidor encerra a transmissão sozinho quando saímos ou caímos; aqui só soltamos a captura.
-  stopStream({ notifyServer: false });
+  stopAllStreams({ notifyServer: false });
   state.session?.close();
   state.session = null;
-  state.streamer = null;
-  state.watching = false;
+  state.streams.clear();
+  state.watching.clear();
   state.viewers.clear();
   state.remoteVideo.clear();
   clearRemoteParticipants();
@@ -1793,9 +1911,7 @@ function onMenuClose(menu) {
 }
 
 async function refreshCameraList() {
-  const current = state.localVideoKind === 'camera'
-    ? state.localVideo?.getVideoTracks()[0]?.getSettings().deviceId
-    : null;
+  const current = state.localVideo.camera?.getVideoTracks()[0]?.getSettings().deviceId ?? null;
   const { labeled } = await fillDeviceSelect(ui.cameraSelect, 'videoinput', current ?? state.cameraId);
   ui.cameraHint.hidden = labeled;
   repositionMenu(ui.menuCamera);
@@ -1808,7 +1924,7 @@ function setGridView(grid) {
   } else {
     // Sem grade = um bloco em destaque: a transmissão, se houver; senão outra pessoa.
     const keys = stageKeys();
-    state.focus = keys.includes(STREAM_KEY) ? STREAM_KEY : keys.find((k) => k !== LOCAL_ID) ?? keys[0] ?? null;
+    state.focus = keys.find(isStreamKey) ?? keys.find((k) => k !== LOCAL_ID) ?? keys[0] ?? null;
   }
   renderStage();
   ui.optGrid.checked = state.focus === null; // nada para destacar → continua em grade
@@ -1847,21 +1963,31 @@ function syncQualityControls(kind) {
 
 /** Estimativa de upload nos menus (muda com a qualidade, o teto e quantas pessoas assistem). */
 function renderQuality() {
-  for (const kind of ['camera', 'screen']) {
-    const viewers = state.localVideoKind === kind ? state.viewers.size : 0;
-    qualityControls[kind].estimate.textContent = uploadEstimate(state.quality[kind], viewers, state.uploadBudget);
+  const per = streamBitrates();
+  for (const kind of KINDS) {
+    const onAir = state.localVideo[kind] !== null;
+    qualityControls[kind].estimate.textContent = onAir
+      ? uploadEstimate(state.quality[kind], state.viewers.size, state.uploadBudget, per[kind])
+      : uploadEstimate(state.quality[kind], 0, state.uploadBudget);
   }
   preview.refresh();
 }
 
+/** Limite de envio por pessoa de cada vídeo no ar (câmera e tela dividem o teto; a tela tem prioridade). */
+function streamBitrates() {
+  const q = { camera: null, screen: null };
+  for (const kind of localKinds()) q[kind] = state.quality[kind];
+  return perViewerBitrates(q, state.viewers.size, state.uploadBudget);
+}
+
 /**
- * Limite de envio por pessoa da transmissão no ar: o da qualidade, dividido pelo teto de upload
- * entre quem está assistindo. Recalculado quando alguém começa/para de assistir.
+ * Aplica os limites de envio: o da qualidade, dividido pelo teto de upload entre quem está
+ * assistindo e entre câmera e tela. Recalculado quando alguém começa/para de assistir.
  */
 async function applyStreamBitrate() {
-  const kind = state.localVideoKind;
-  if (!kind || !state.session) return;
-  await state.session.setVideoMaxBitrate(perViewerBitrate(state.quality[kind], state.viewers.size, state.uploadBudget));
+  if (!state.session || localKinds().length === 0) return;
+  const per = streamBitrates();
+  await state.session.setVideoMaxBitrate(Object.fromEntries(localKinds().map((k) => [k, per[k]])));
 }
 
 async function setUploadBudget(bps) {
@@ -1885,8 +2011,8 @@ function setQualityPref(kind, q) {
 async function changeQuality(kind, q) {
   setQualityPref(kind, q);
   const quality = state.quality[kind];
-  if (state.localVideoKind !== kind || !state.localVideo) return;
-  const [track] = state.localVideo.getVideoTracks();
+  if (!state.localVideo[kind]) return;
+  const [track] = state.localVideo[kind].getVideoTracks();
   try {
     await track.applyConstraints(constraintsFor(kind, quality));
   } catch (err) {
@@ -1986,7 +2112,7 @@ ui.pipBtn.addEventListener('click', togglePictureInPicture);
 ui.fullscreenBtn.addEventListener('click', toggleFullscreen);
 document.addEventListener('fullscreenchange', onFullscreenChange);
 document.addEventListener('webkitfullscreenchange', onFullscreenChange);
-ui.stopStreamBtn.addEventListener('click', () => stopStream());
+ui.stopStreamBtn.addEventListener('click', () => stopAllStreams());
 ui.roomAlertClose.addEventListener('click', () => { ui.roomAlert.hidden = true; });
 narrowScreen.addEventListener('change', renderStage);
 document.addEventListener('keydown', (e) => {
@@ -2115,7 +2241,10 @@ ui.optChatSound.addEventListener('change', () => {
   writePref('voz.chatSound', state.chatSound);
 });
 ui.optAutowatch.addEventListener('change', () => setAutoWatch(ui.optAutowatch.checked));
-ui.stopWatchingBtn.addEventListener('click', () => setWatching(false));
+ui.stopWatchingBtn.addEventListener('click', () => {
+  const id = headerStreamId();
+  if (id !== null) setWatching(id, false);
+});
 ui.optStats.addEventListener('change', () => (ui.optStats.checked ? stats.show() : stats.hide()));
 for (const kind of ['camera', 'screen']) {
   const c = qualityControls[kind];
@@ -2129,7 +2258,7 @@ ui.micSelect.addEventListener('change', () => switchMic(ui.micSelect.value));
 ui.speakerSelect.addEventListener('change', () => selectSpeaker(ui.speakerSelect.value));
 ui.outputVolume.addEventListener('input', () => setOutputVolume(Number(ui.outputVolume.value) / 100));
 ui.optDeafen.addEventListener('change', () => setDeafened(ui.optDeafen.checked));
-ui.menuScreenStop.addEventListener('click', () => { closeAllMenus(); stopStream(); });
+ui.menuScreenStop.addEventListener('click', () => { closeAllMenus(); stopStream('screen'); });
 ui.menuScreenChange.addEventListener('click', changeScreen);
 ui.cameraSelect.addEventListener('change', () => selectCamera(ui.cameraSelect.value));
 ui.menuInvite.addEventListener('click', copyInvite);

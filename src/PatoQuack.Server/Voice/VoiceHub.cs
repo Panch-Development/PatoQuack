@@ -21,10 +21,11 @@ namespace PatoQuack.Server.Voice;
 ///   2. Quem ENTROU manda uma offer para cada um da lista. Quem já estava só responde.
 ///   3. ICE candidates são trocados nos dois sentidos até a conexão fechar.
 ///
-/// Transmissão de vídeo: no máximo uma pessoa por sala (StartStream/StopStream). O vídeo vai
-/// pelas mesmas peer connections (transceiver de vídeo criado vazio); o hub só guarda e avisa
-/// quem está transmitindo. Quem quer ver chama WatchStream: o hub repassa só para quem
-/// transmite (ViewerChanged), que envia vídeo apenas para quem está assistindo.
+/// Transmissão de vídeo: qualquer pessoa pode transmitir câmera e/ou tela ao mesmo tempo
+/// (StartStream/StopStream com o tipo). O vídeo vai pelas mesmas peer connections (dois
+/// transceivers de vídeo criados vazios: câmera e tela); o hub só guarda e avisa quem transmite o
+/// quê. Quem quer ver chama WatchStream(quem, assistindo): o hub repassa só para essa pessoa
+/// (ViewerChanged), que envia câmera e tela apenas para quem está assistindo.
 ///
 /// Chat de texto, separado da chamada: OpenChat escolhe o canal cujo chat a conexão lê (não precisa
 /// estar na voz dele); SendChatMessage guarda (IChatStore) e repassa a quem está com esse chat
@@ -92,10 +93,9 @@ public sealed class VoiceHub(
             Context.ConnectionId, normalizedName, normalizedRoom, result.ExistingParticipants.Count + 1);
 
         var participants = result.ExistingParticipants
-            .Select(p => new ParticipantDto(p.ConnectionId, p.Name, p.Muted))
+            .Select(p => new ParticipantDto(p.ConnectionId, p.Name, p.Muted, p.Camera, p.Screen))
             .ToList();
-        var streamer = result.Streamer is { } s ? new StreamerDto(s.ConnectionId, s.Name) : null;
-        return new JoinRoomResultDto(participants, streamer);
+        return new JoinRoomResultDto(participants);
     }
 
     public Task LeaveRoom() => presence.LeaveAsync(Context.ConnectionId);
@@ -137,38 +137,40 @@ public sealed class VoiceHub(
         await Clients.OthersInGroup(GroupName(self.Room)).UserMuted(Context.ConnectionId, muted);
     }
 
-    public async Task StartStream()
+    /// <summary>Começa a transmitir "camera" ou "screen" (as duas podem ficar ligadas juntas).</summary>
+    public async Task StartStream(string kind)
     {
-        var result = await registry.TryStartStreamAsync(Context.ConnectionId);
-        switch (result.Status)
+        var streamKind = StreamKinds.Parse(kind);
+        var change = await registry.SetStreamAsync(Context.ConnectionId, streamKind, true)
+                     ?? throw new HubException("Você não está em nenhuma sala.");
+        if (!change.Changed)
         {
-            case StreamStartStatus.NotInRoom:
-                throw new HubException("Você não está em nenhuma sala.");
-            case StreamStartStatus.AlreadyStreaming:
-                throw new HubException(result.CurrentStreamer?.ConnectionId == Context.ConnectionId
-                    ? "Você já está transmitindo."
-                    : $"{result.CurrentStreamer?.Name ?? "Outra pessoa"} já está transmitindo nesta sala.");
+            return; // já estava transmitindo isso
         }
 
-        var self = result.Self!;
-        await Clients.Group(GroupName(self.Room)).StreamStarted(Context.ConnectionId, self.Name);
-
-        logger.LogInformation("{ConnectionId} ({Name}) começou a transmitir na sala {Room}",
-            Context.ConnectionId, self.Name, self.Room);
+        var self = change.Participant;
+        await Clients.Group(GroupName(self.Room)).StreamStarted(Context.ConnectionId, self.Name, StreamKinds.Name(streamKind));
+        logger.LogInformation("{ConnectionId} ({Name}) começou a transmitir {Kind} na sala {Room}",
+            Context.ConnectionId, self.Name, StreamKinds.Name(streamKind), self.Room);
     }
 
-    public Task StopStream() => presence.StopStreamAsync(Context.ConnectionId);
+    public Task StopStream(string kind) => presence.StopStreamAsync(Context.ConnectionId, StreamKinds.Parse(kind));
 
     /// <summary>
-    /// Avisa quem transmite na sua sala que você começou ou parou de assistir. Sem transmissão
-    /// (ela pode ter acabado no caminho) ou sendo você quem transmite, não faz nada.
+    /// Avisa <paramref name="streamerConnectionId"/> (da sua sala) que você começou ou parou de
+    /// assistir. Se a pessoa não transmite mais nada (acabou no caminho) ou é você, não faz nada.
     /// </summary>
-    public async Task WatchStream(bool watching)
+    public async Task WatchStream(string streamerConnectionId, bool watching)
     {
         var self = await registry.GetAsync(Context.ConnectionId)
                    ?? throw new HubException("Você não está em nenhuma sala.");
-        var streamer = await registry.GetStreamerAsync(self.Room);
-        if (streamer is null || streamer.ConnectionId == Context.ConnectionId)
+        if (string.IsNullOrEmpty(streamerConnectionId) || streamerConnectionId == Context.ConnectionId)
+        {
+            return;
+        }
+
+        var streamer = await registry.GetAsync(streamerConnectionId);
+        if (streamer is null || streamer.Room != self.Room || !streamer.Streaming)
         {
             return;
         }

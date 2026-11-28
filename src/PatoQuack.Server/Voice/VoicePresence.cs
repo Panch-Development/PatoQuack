@@ -18,23 +18,25 @@ public sealed class VoicePresence(
 {
     public static string GroupName(string room) => $"room:{room}";
 
-    public async Task StopStreamAsync(string connectionId)
+    public async Task StopStreamAsync(string connectionId, StreamKind kind)
     {
-        var stopped = await registry.StopStreamAsync(connectionId);
-        if (stopped is null)
+        var change = await registry.SetStreamAsync(connectionId, kind, false);
+        if (change is not { Changed: true })
         {
             return;
         }
 
-        await hub.Clients.Group(GroupName(stopped.Room)).StreamStopped(connectionId);
-        logger.LogInformation("{ConnectionId} ({Name}) parou de transmitir na sala {Room}", connectionId, stopped.Name, stopped.Room);
+        var p = change.Participant;
+        await hub.Clients.Group(GroupName(p.Room)).StreamStopped(connectionId, StreamKinds.Name(kind));
+        logger.LogInformation("{ConnectionId} ({Name}) parou de transmitir {Kind} na sala {Room}",
+            connectionId, p.Name, StreamKinds.Name(kind), p.Room);
     }
 
     public async Task LeaveAsync(string connectionId)
     {
-        // Encerra a transmissão antes de sair, para a sala receber StreamStopped.
-        // (RemoveAsync também limpa o transmissor, caso um StartStream chegue no meio.)
-        await StopStreamAsync(connectionId);
+        // Encerra as transmissões antes de sair, para a sala receber StreamStopped de cada uma.
+        await StopStreamAsync(connectionId, StreamKind.Camera);
+        await StopStreamAsync(connectionId, StreamKind.Screen);
 
         var removed = await registry.RemoveAsync(connectionId);
         if (removed is null)

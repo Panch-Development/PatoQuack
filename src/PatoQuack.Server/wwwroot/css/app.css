@@ -580,6 +580,29 @@ label { display: grid; gap: 6px; font-size: .85rem; color: var(--muted); font-we
 }
 .tile-live { position: absolute; top: 8px; right: 8px; font-size: clamp(.6rem, 2.8cqw, .75rem); }
 
+/* Câmera por cima da tela (quando a pessoa transmite as duas): num canto, arrastável para outro.
+   Os cantos de baixo/direita ficam afastados do nome e do selo AO VIVO. */
+.stream-tile video.tile-cam {
+  inset: auto; width: 24%; min-width: 96px; max-width: 320px; height: auto; aspect-ratio: 16 / 9;
+  object-fit: cover; border-radius: 8px; z-index: 1;
+  box-shadow: 0 0 0 2px rgb(0 0 0 / .6), 0 4px 16px rgb(0 0 0 / .5);
+  cursor: grab; touch-action: none; transition: translate .12s ease;
+}
+.stream-tile video.tile-cam[hidden] { display: none; }
+.stream-tile video.tile-cam.dragging { cursor: grabbing; transition: none; opacity: .85; z-index: 3; }
+.stream-tile[data-corner="tl"] .tile-cam { top: 36px; left: 8px; }
+.stream-tile[data-corner="tr"] .tile-cam { top: 36px; right: 8px; }
+.stream-tile[data-corner="bl"] .tile-cam { bottom: 44px; left: 8px; }
+.stream-tile[data-corner="br"] .tile-cam { bottom: 12px; right: 8px; }
+.stream-tile .tile-live, .stream-tile .tile-label { z-index: 2; }
+/* Miniaturas (faixa do topo): câmera menor e sem arrastar. */
+.stage-strip .stream-tile video.tile-cam { min-width: 0; width: 34%; pointer-events: none; box-shadow: 0 0 0 1px rgb(0 0 0 / .6); }
+.stage-strip .stream-tile[data-corner^="t"] .tile-cam { top: 4px; }
+.stage-strip .stream-tile[data-corner="bl"] .tile-cam { bottom: 26px; }
+.stage-strip .stream-tile[data-corner="br"] .tile-cam { bottom: 4px; }
+.stage-strip .stream-tile[data-corner$="l"] .tile-cam { left: 4px; }
+.stage-strip .stream-tile[data-corner$="r"] .tile-cam { right: 4px; }
+
 /* ---- toast e log ----------------------------------------------------------- */
 
 /* No topo do palco: embaixo ficam a faixa de miniaturas (modo ampliado) e o Log. */
