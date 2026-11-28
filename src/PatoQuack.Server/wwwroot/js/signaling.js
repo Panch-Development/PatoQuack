@@ -69,7 +69,10 @@ export class VoiceSignaling {
   /** Avisa quem transmite que começamos (true) ou paramos (false) de assistir. */
   watchStream(watching) { return this.connection.invoke('WatchStream', watching); }
 
-  // Chat de texto
+  // Chat de texto (separado da chamada: dá para ler um canal sem entrar na voz dele)
+  /** Passa a receber as mensagens do canal (sai do chat anterior). */
+  openChat(channelId) { return this.connection.invoke('OpenChat', channelId); }
+  closeChat() { return this.connection.invoke('CloseChat'); }
   sendChatMessage(text) { return this.connection.invoke('SendChatMessage', text); }
   /** Página do histórico (as mais recentes antes de beforeId, ou as mais recentes se null). */
   getChatHistory(beforeId) { return this.connection.invoke('GetChatHistory', beforeId); }

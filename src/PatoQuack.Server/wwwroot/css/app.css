@@ -166,16 +166,21 @@ label { display: grid; gap: 6px; font-size: .85rem; color: var(--muted); font-we
 .channel-btn[aria-current="true"] { background: var(--hover); color: var(--text); }
 .channel-btn[aria-current="true"] .icon { color: var(--ok); }
 .channel-btn:disabled { cursor: progress; opacity: .7; }
+/* Linha do canal: botão de entrar na voz + ícone de abrir só o chat. */
+.channel-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.channel-row .channel-btn { flex: 1; }
+.channel-chat-btn { flex: none; width: 28px; height: 28px; color: var(--muted); }
+.channel-chat-btn[aria-pressed="true"] { color: var(--text); background: var(--hover); }
 
-/* Fora da chamada: sem barra de controles, painel de voz nem chat. */
+/* Fora da chamada: sem barra de controles nem painel de voz; o palco mostra o chat do canal. */
 .room.idle .call-row, .room.idle .voice-panel, .room.idle #participants { display: none; }
 .room.idle #mute-btn { visibility: hidden; } /* sem microfone fora da chamada */
-.chat-idle { display: none; padding: 24px 16px; color: var(--muted); font-size: .9rem; }
-.room.idle .chat-idle { display: block; }
-.room.idle .chat-scroll, .room.idle .chat-form, .room.idle .chat-typing, .room.idle .chat-new, .room.idle .chat-error { display: none !important; }
+.room.idle #chat-close { display: none; } /* fora da chamada não há grade para voltar */
+.join-call-btn { display: none; margin-left: auto; }
+.room.idle:not(.no-servers) .main.chat-mode .join-call-btn { display: inline-flex; }
 
 .idle-hint { display: none; margin: auto; padding: 24px; color: var(--muted); text-align: center; }
-.room.idle:not(.no-servers) .idle-hint { display: block; }
+.room.idle:not(.no-servers) .main:not(.chat-mode) .idle-hint { display: block; }
 .room.idle .stage-wrap { display: none; }
 .room.no-servers .sidebar .channels, .room.no-servers .server-menu-btn .icon { visibility: hidden; }
 

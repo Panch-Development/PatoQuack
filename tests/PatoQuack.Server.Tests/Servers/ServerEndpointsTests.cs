@@ -98,15 +98,27 @@ public sealed class ServerEndpointsTests(PatoQuackFactory factory) : IClassFixtu
         var memberHub = await HubAsync(memberCookie);
         await ownerHub.JoinAsync(channel);
         await memberHub.JoinAsync(channel);
+        await memberHub.OpenChatAsync(channel);
         await memberHub.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "antes de sair");
+        var memberChatOnly = await HubAsync(memberCookie); // outra aba: só lendo o chat
+        await memberChatOnly.OpenChatAsync(channel);
+        await ownerHub.OpenChatAsync(channel);
 
         Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsync($"/api/servers/{server.Id}/leave", null)).StatusCode); // dono não sai
         Assert.Equal(HttpStatusCode.OK, (await member.PostAsync($"/api/servers/{server.Id}/leave", null)).StatusCode);
 
         Assert.Equal(["Você saiu do servidor."], await memberHub.NextAsync("Kicked"));
+        Assert.Equal(["Você saiu do servidor."], await memberChatOnly.NextAsync("Kicked"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => memberHub.NextAsync("Kicked")); // um aviso só
         Assert.Equal([memberHub.Id], await ownerHub.NextAsync("UserLeft"));
         await Assert.ThrowsAsync<HubException>(() => memberHub.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "depois"));
+        await Assert.ThrowsAsync<HubException>(() => memberChatOnly.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "depois"));
         await Assert.ThrowsAsync<HubException>(() => memberHub.JoinAsync(channel));
+
+        // Quem saiu não recebe mais o chat do servidor.
+        await memberChatOnly.Connection.InvokeAsync("CloseChat"); // inofensivo: já estava fechado
+        await ownerHub.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "depois que saiu");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => memberChatOnly.NextAsync("ChatMessage"));
     }
 
     [Fact]
@@ -120,11 +132,12 @@ public sealed class ServerEndpointsTests(PatoQuackFactory factory) : IClassFixtu
         var ownerHub = await HubAsync(ownerCookie);
         var memberHub = await HubAsync(memberCookie);
         await ownerHub.JoinAsync(server.Channels[0].Id);
-        await memberHub.JoinAsync(server.Channels[0].Id);
+        await memberHub.OpenChatAsync(server.Channels[0].Id); // só no chat
 
         Assert.Equal(HttpStatusCode.OK, (await owner.DeleteAsync($"/api/servers/{server.Id}")).StatusCode);
         Assert.Equal(["O servidor foi apagado."], await ownerHub.NextAsync("Kicked"));
         Assert.Equal(["O servidor foi apagado."], await memberHub.NextAsync("Kicked"));
+        await Assert.ThrowsAsync<HubException>(() => memberHub.Connection.InvokeAsync<ChatHistoryDto>("GetChatHistory", (long?)null));
         await Assert.ThrowsAsync<HubException>(() => memberHub.JoinAsync(server.Channels[0].Id));
     }
 

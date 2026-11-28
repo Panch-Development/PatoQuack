@@ -104,6 +104,8 @@ const ui = {
   chatToggle: $('chat-toggle'),
   chatUnread: $('chat-unread'),
   chatClose: $('chat-close'),
+  chatTitle: $('chat-title'),
+  joinCallBtn: $('join-call-btn'),
   optAutowatch: $('opt-autowatch'),
   optChatSound: $('opt-chat-sound'),
   stopWatchingBtn: $('stop-watching-btn'),
@@ -186,6 +188,11 @@ const state = {
   joining: false,
   /** Chat aberto no palco (os blocos viram miniaturas no topo). */
   chatMode: false,
+  /**
+   * Canal cujo chat está aberto, dentro ou fora da chamada (pode ser outro canal que não o da
+   * chamada). @type {{ id: number, name: string } | null}
+   */
+  chatChannel: null,
   name: '',
   muted: false,
   /** @type {MediaStream | null} */ localStream: null,
@@ -1157,7 +1164,7 @@ signaling.setHandlers({
     if (!state.inRoom) return;
     upsertParticipant(id, { name });
     setStatus(`${name} entrou na sala`);
-    chat.system(`${name} entrou na sala`);
+    callSystem(`${name} entrou na sala`);
     // Não criamos a conexão aqui: quem entrou é quem manda a offer.
   },
   userLeft(id) {
@@ -1173,7 +1180,7 @@ signaling.setHandlers({
     chat.forget(id);
     if (p) {
       setStatus(`${p.name} saiu da sala`);
-      chat.system(`${p.name} saiu da sala`);
+      callSystem(`${p.name} saiu da sala`);
     }
   },
   userMuted(id, muted) {
@@ -1184,21 +1191,27 @@ signaling.setHandlers({
     setStreamer({ id, name });
     if (id !== signaling.connectionId) {
       setStatus(`${name} começou a transmitir`);
-      chat.system(`${name} começou a transmitir`);
+      callSystem(`${name} começou a transmitir`);
     }
   },
   chatMessage(message) {
-    if (state.inRoom) chat.onMessage(message);
+    if (state.chatChannel) chat.onMessage(message);
   },
-  /** O servidor nos tirou da chamada (saímos do servidor, ele foi apagado…). */
+  /** O servidor nos tirou da chamada e/ou do chat (saímos do servidor, ele foi apagado…). */
   kicked(reason) {
-    leave({ notifyServer: false, quiet: true }).then(async () => {
+    closeChannelChat(); // o servidor já fechou o chat; aqui só limpamos a tela
+    // Até recarregar a lista, não abre chat de um servidor que pode ter deixado de existir
+    // (o erro chegaria depois e cobriria o aviso).
+    holdIdleChat = true;
+    const left = state.inRoom ? leave({ notifyServer: false, quiet: true }) : Promise.resolve();
+    left.then(async () => {
+      holdIdleChat = false;
       setStatus(reason, 'warn');
       try { await serversUi.load(); } catch { /* a lista atualiza no próximo carregamento */ }
     });
   },
-  userTyping(id) {
-    if (state.inRoom) chat.onTyping(id);
+  userTyping(id, name) {
+    if (state.chatChannel) chat.onTyping(id, name);
   },
   viewerChanged(id, watching) {
     if (!isLocalStreamer()) return; // a transmissão acabou no caminho
@@ -1214,7 +1227,7 @@ signaling.setHandlers({
     setStreamer(null);
     if (id !== signaling.connectionId) {
       log(`${name} parou de transmitir`);
-      chat.system(`${name} parou de transmitir`);
+      callSystem(`${name} parou de transmitir`);
     }
   },
   receiveOffer(fromId, offer) {
@@ -1238,6 +1251,7 @@ signaling.onReconnecting(() => {
 });
 
 signaling.onReconnected(async () => {
+  await reopenChat(); // a conexão nova não está em grupo nenhum (e pode ter perdido mensagens)
   if (!state.inRoom) return;
   setStatus('Reconectado. Voltando para a sala…');
   try {
@@ -1249,10 +1263,126 @@ signaling.onReconnected(async () => {
 });
 
 signaling.onClose((err) => {
-  if (!state.inRoom) return;
-  setStatus(`Conexão com o servidor perdida${err ? `: ${err.message}` : ''}.`, 'error');
-  leave({ notifyServer: false });
+  if (pageClosing) return;
+  // A reconexão automática desistiu: sai da chamada e continua tentando ligar de novo (o chat
+  // volta sozinho quando conseguir).
+  setStatus(`Conexão com o servidor perdida${err ? `: ${err.message}` : ''}. Tentando de novo…`, 'error');
+  if (state.inRoom) leave({ notifyServer: false, quiet: true });
+  scheduleReconnect();
 });
+
+// ---- conexão com o servidor e chat do canal --------------------------------
+// A conexão fica ligada enquanto o app está aberto (não só na chamada): é por ela que chega o
+// chat do canal, que dá para ler sem entrar na voz.
+
+let pageClosing = false;
+/** Saída forçada em andamento (Kicked): showIdle não abre chat até a lista de servidores recarregar. */
+let holdIdleChat = false;
+/** @type {Promise<void> | null} */
+let connecting = null;
+let reconnectTimer = 0;
+/** Canal cujo chat o servidor confirmou (OpenChat deu certo nesta conexão). */
+let chatOpenedId = null;
+/** Cada abertura de chat ganha um número: respostas de uma troca antiga são ignoradas. */
+let chatSeq = 0;
+
+const isUnauthorized = (err) => /\b401\b|Unauthorized/.test(String(err?.message ?? err));
+
+function ensureConnected() {
+  if (signaling.isConnected) return Promise.resolve();
+  connecting ??= signaling.start().finally(() => { connecting = null; });
+  return connecting;
+}
+
+function scheduleReconnect(delay = 3000) {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(async () => {
+    try {
+      await ensureConnected();
+      await reopenChat();
+      setStatus('Conexão com o servidor restabelecida.');
+    } catch (err) {
+      if (isUnauthorized(err)) location.replace('/auth.html?modo=entrar');
+      else scheduleReconnect(Math.min(delay * 2, 30000));
+    }
+  }, delay);
+}
+
+/** Abre o chat do canal (sem entrar na chamada). Se já está aberto, não faz nada. */
+async function openChannelChat(channel) {
+  if (state.chatChannel?.id === channel.id && chatOpenedId === channel.id) return;
+  const seq = ++chatSeq;
+  state.chatChannel = { id: channel.id, name: channel.name };
+  chatOpenedId = null;
+  chat.reset();
+  renderChatChannel();
+  try {
+    await ensureConnected();
+    await signaling.openChat(channel.id);
+  } catch (err) {
+    if (seq !== chatSeq) return;
+    if (isUnauthorized(err)) {
+      location.replace('/auth.html?modo=entrar');
+      return;
+    }
+    setStatus(`Não foi possível abrir o chat de ${channel.name}: ${errorMessage(err)}`, 'error');
+    if (!signaling.isConnected) scheduleReconnect();
+    return;
+  }
+  if (seq !== chatSeq) return; // trocou de canal no meio
+  chatOpenedId = channel.id;
+  chat.start(channel.name); // histórico (os erros aparecem no próprio chat)
+}
+
+/** Fecha o chat (sem servidor, ou o servidor nos tirou). */
+function closeChannelChat() {
+  chatSeq++;
+  state.chatChannel = null;
+  chatOpenedId = null;
+  chat.reset();
+  renderChatChannel();
+  if (signaling.isConnected) signaling.closeChat().catch(() => {});
+}
+
+/** Depois de reconectar: abre de novo o mesmo chat e recarrega o histórico. */
+async function reopenChat() {
+  chatOpenedId = null;
+  if (state.chatChannel) await openChannelChat(state.chatChannel);
+}
+
+function renderChatChannel() {
+  ui.chatTitle.textContent = state.chatChannel ? state.chatChannel.name : 'Chat';
+  if (!state.inRoom) ui.channelTitle.textContent = state.chatChannel?.name ?? serversUi?.current?.name ?? '';
+  renderChannels();
+}
+
+/**
+ * Fora da chamada: o palco mostra o chat de um canal do servidor escolhido (o que já estava
+ * aberto, se for deste servidor; senão o primeiro canal de voz).
+ */
+function showIdle() {
+  if (state.inRoom) return;
+  if (holdIdleChat) {
+    renderChatChannel();
+    setChatOpen(false);
+    return;
+  }
+  const server = serversUi?.current ?? null;
+  if (!server) {
+    if (state.chatChannel) closeChannelChat();
+  } else if (!server.channels.some((c) => c.id === state.chatChannel?.id)) {
+    const first = server.channels.find((c) => c.kind === 'voice');
+    if (first) openChannelChat(first);
+    else if (state.chatChannel) closeChannelChat();
+  }
+  renderChatChannel();
+  setChatOpen(state.chatChannel !== null);
+}
+
+/** Linha de sistema da chamada ("X entrou"), só se o chat aberto é o do canal da chamada. */
+function callSystem(text) {
+  if (state.inRoom && state.chatChannel?.id === Number(state.room)) chat.system(text);
+}
 
 // ---- fluxo principal ------------------------------------------------------
 
@@ -1303,7 +1433,8 @@ async function enterRoom() {
   await state.session.connectTo(existing.map((p) => p.connectionId));
 
   setVoiceState('connected');
-  chat.start(state.channelName); // histórico do canal (não segura a entrada: erros aparecem no chat)
+  // Na chamada, o chat é o do canal dela (não segura a entrada: erros aparecem no chat).
+  openChannelChat({ id: Number(state.room), name: state.channelName });
   setStatus(existing.length === 0
     ? `Você está em ${state.channelName}. Aguardando mais alguém…`
     : `Você está em ${state.channelName} com ${existing.length} ${existing.length === 1 ? 'pessoa' : 'pessoas'}.`);
@@ -1352,6 +1483,7 @@ async function join(server, channel) {
   state.muted = false;
   state.focus = null;
   state.inRoom = true;
+  setChatOpen(false, { render: false }); // a chamada começa em grade
 
   upsertParticipant(LOCAL_ID, { name, muted: false, conn: 'local' });
   state.speaking.watch(LOCAL_ID, state.localStream);
@@ -1365,13 +1497,13 @@ async function join(server, channel) {
 
   try {
     setStatus('Conectando ao servidor…');
-    if (!signaling.isConnected) await signaling.start();
+    await ensureConnected();
     await enterRoom();
     setJoining(false);
   } catch (err) {
     setJoining(false);
     // Sessão vencida (o hub exige login): volta para a tela de entrar.
-    if (/\b401\b|Unauthorized/.test(String(err?.message ?? err))) {
+    if (isUnauthorized(err)) {
       location.replace(`/auth.html?modo=entrar&servidor=${server.id}`);
       return;
     }
@@ -1383,6 +1515,7 @@ async function join(server, channel) {
 
 function setJoining(joining) {
   state.joining = joining;
+  ui.joinCallBtn.disabled = joining;
   renderChannels();
 }
 
@@ -1419,8 +1552,7 @@ async function leave({ notifyServer = true, quiet = false } = {}) {
   state.inRoom = false;
   preview.cancel(); // prévia aberta: encerra a captura sem transmitir
   stats.hide();
-  chat.reset();
-  setChatOpen(false); // a próxima chamada começa em grade
+  setChatOpen(false, { render: false }); // o chat continua aberto; fora da chamada ele ocupa o palco
   closeAllMenus();
   stopLevelMeter();
   state.deafened = false;
@@ -1440,8 +1572,6 @@ async function leave({ notifyServer = true, quiet = false } = {}) {
   await state.audioContext?.close().catch(() => {});
   state.audioContext = null;
 
-  try { await signaling.stop(); } catch { /* já estava parada */ }
-
   // Em tela cheia, a área da sala continuaria ocupando a tela depois de escondida.
   if ((document.fullscreenElement ?? document.webkitFullscreenElement) === ui.main) {
     try {
@@ -1449,11 +1579,10 @@ async function leave({ notifyServer = true, quiet = false } = {}) {
     } catch { /* já saiu */ }
   }
 
-  // Fora da chamada: continua no servidor, com a lista de canais.
+  // Fora da chamada: continua no servidor, com a lista de canais e o chat no palco.
   state.room = '';
   ui.roomView.classList.add('idle');
-  ui.channelTitle.textContent = serversUi?.current?.name ?? '';
-  renderChannels();
+  showIdle();
   if (wasInRoom && notifyServer && !quiet) setStatus('Você saiu do canal.');
 }
 
@@ -1830,13 +1959,19 @@ async function boot() {
 /** Servidor escolhido na barra (a chamada, se houver, continua no canal dela). */
 function onSelectServer(server) {
   ui.roomView.classList.toggle('no-servers', !server);
-  if (!state.inRoom) ui.channelTitle.textContent = server?.name ?? '';
+  showIdle(); // na chamada, nada muda: o chat continua o da chamada
 }
 
 const serversUi = createServersUi({
   onSelect: onSelectServer,
   onJoinChannel: (server, channel) => join(server, channel),
+  onOpenChat: (server, channel) => {
+    openChannelChat(channel);
+    if (state.inRoom) setChatOpen(true, { focus: true });
+    else { renderChatChannel(); setChatOpen(true); chat.focusInput(); }
+  },
   activeChannelId: () => (state.inRoom ? Number(state.room) : null),
+  chatChannelId: () => state.chatChannel?.id ?? null,
   joining: () => state.joining,
   paintAvatar,
   onStatus: (message, level) => setStatus(message, level),
@@ -1910,7 +2045,6 @@ const chat = createChat({
   loadHistory: (beforeId) => signaling.getChatHistory(beforeId),
   typing: () => signaling.typing(),
   myConnectionId: () => signaling.connectionId,
-  nameOf: (id) => state.participants.get(id)?.name ?? null,
   paintAvatar,
   onUnreadChange: renderChatUnread,
   onIncoming: ({ unseen }) => { if (unseen) playMessageSound(); },
@@ -1973,7 +2107,7 @@ ui.chatToggle.addEventListener('click', () => setChatOpen(!state.chatMode, { foc
 ui.chatClose.addEventListener('click', () => setChatOpen(false, { focus: true }));
 $('chat-panel').addEventListener('keydown', (e) => {
   // Esc dentro do chat recolhe o chat (volta para a grade).
-  if (e.key === 'Escape') setChatOpen(false, { focus: true });
+  if (e.key === 'Escape' && state.inRoom) setChatOpen(false, { focus: true });
 });
 
 ui.optChatSound.addEventListener('change', () => {
@@ -2005,7 +2139,16 @@ onDeviceChange(() => {
   if (ui.menuCamera.matches(':popover-open')) refreshCameraList();
   if (ui.menuMic.matches(':popover-open')) refreshMicMenu();
 });
-window.addEventListener('pagehide', () => { if (state.inRoom) signaling.stop(); });
+window.addEventListener('pagehide', () => {
+  pageClosing = true;
+  signaling.stop();
+});
+ui.joinCallBtn.addEventListener('click', () => {
+  const id = state.chatChannel?.id;
+  const server = id == null ? null : serversUi.serverOfChannel(id);
+  const channel = server?.channels.find((c) => c.id === id);
+  if (channel?.kind === 'voice') join(server, channel);
+});
 
 ui.menuLogout.addEventListener('click', signOut);
 $('no-server-logout').addEventListener('click', signOut);

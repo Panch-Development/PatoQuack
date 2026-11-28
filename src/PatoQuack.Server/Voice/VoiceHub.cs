@@ -26,8 +26,9 @@ namespace PatoQuack.Server.Voice;
 /// quem está transmitindo. Quem quer ver chama WatchStream: o hub repassa só para quem
 /// transmite (ViewerChanged), que envia vídeo apenas para quem está assistindo.
 ///
-/// Chat de texto: SendChatMessage guarda (IChatStore) e repassa para a sala; GetChatHistory
-/// devolve páginas do histórico da própria sala; Typing avisa os outros que alguém digita.
+/// Chat de texto, separado da chamada: OpenChat escolhe o canal cujo chat a conexão lê (não precisa
+/// estar na voz dele); SendChatMessage guarda (IChatStore) e repassa a quem está com esse chat
+/// aberto; GetChatHistory devolve páginas do histórico; Typing avisa os outros que alguém digita.
 /// </summary>
 [Authorize]
 public sealed class VoiceHub(
@@ -35,6 +36,7 @@ public sealed class VoiceHub(
     IOptions<VoiceOptions> options,
     AppDbContext db,
     VoicePresence presence,
+    ChatPresence chats,
     IChatStore chatStore,
     ChatRateLimiter chatLimiter,
     IOptions<ChatOptions> chatOptions,
@@ -101,6 +103,8 @@ public sealed class VoiceHub(
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
         await presence.LeaveAsync(Context.ConnectionId);
+        await presence.CloseChatAsync(Context.ConnectionId);
+        chatLimiter.Forget(Context.ConnectionId);
         await base.OnDisconnectedAsync(exception);
     }
 
@@ -174,36 +178,71 @@ public sealed class VoiceHub(
 
     // ---- chat de texto ----------------------------------------------------
 
-    /// <summary>Sua sala atual, conferindo de novo no banco que você ainda é membro do servidor.</summary>
-    private async Task<(Participant Self, int ChannelId)> RequireChatAccessAsync()
+    /// <summary>O canal existe e você é membro do servidor dele? (qualquer tipo de canal)</summary>
+    private Task<bool> CanUseChannelAsync(int channelId) =>
+        db.Channels.AnyAsync(c => c.Id == channelId && c.Server!.Members.Any(m => m.UserId == UserId));
+
+    private string DisplayName => Context.User?.FindFirst(PatoQuack.Server.Auth.AppClaims.DisplayName)?.Value
+                                  ?? throw new HubException("Sessão inválida. Entre de novo.");
+
+    /// <summary>
+    /// Passa a ler o chat do canal (sai do chat anterior). Não exige estar na chamada.
+    /// Assina ANTES de conferir no banco: se a pessoa for tirada do servidor no meio, ou o despejo
+    /// já a encontra assinada, ou a conferência já vê que ela não é mais membro.
+    /// </summary>
+    public async Task OpenChat(int channelId)
     {
-        var self = await registry.GetAsync(Context.ConnectionId)
-                   ?? throw new HubException("Você não está em nenhuma sala.");
-        var channelId = int.Parse(self.Room, System.Globalization.CultureInfo.InvariantCulture);
-        if (!await CanUseVoiceChannelAsync(channelId))
+        var channel = channelId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var previous = chats.Set(Context.ConnectionId, channel, UserId);
+        if (previous is not null)
+        {
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, ChatPresence.GroupName(previous));
+        }
+
+        await Groups.AddToGroupAsync(Context.ConnectionId, ChatPresence.GroupName(channel));
+        if (!await CanUseChannelAsync(channelId))
+        {
+            if (chats.RemoveIf(Context.ConnectionId, channel))
+            {
+                await Groups.RemoveFromGroupAsync(Context.ConnectionId, ChatPresence.GroupName(channel));
+            }
+
+            throw new HubException("Canal não encontrado, ou você não é membro deste servidor.");
+        }
+    }
+
+    public Task CloseChat() => presence.CloseChatAsync(Context.ConnectionId);
+
+    /// <summary>O chat aberto, conferindo de novo no banco que você ainda é membro do servidor.</summary>
+    private async Task<(string Channel, int ChannelId)> RequireChatAccessAsync()
+    {
+        var channel = chats.GetChannel(Context.ConnectionId)
+                      ?? throw new HubException("Abra o chat de um canal primeiro.");
+        var channelId = int.Parse(channel, System.Globalization.CultureInfo.InvariantCulture);
+        if (!await CanUseChannelAsync(channelId))
         {
             throw new HubException("Você não é mais membro deste servidor.");
         }
 
-        return (self, channelId);
+        return (channel, channelId);
     }
 
     public async Task<ChatMessageDto> SendChatMessage(string text)
     {
-        var (self, channelId) = await RequireChatAccessAsync();
+        var (channel, channelId) = await RequireChatAccessAsync();
         var normalized = ChatInput.NormalizeText(text, chatOptions.Value.MaxMessageLength);
         if (!chatLimiter.TryAcquireMessage(Context.ConnectionId))
         {
             throw new HubException("Você está enviando mensagens rápido demais. Espere alguns segundos.");
         }
 
-        var stored = await chatStore.AddAsync(channelId, self.Name, normalized, time.GetUtcNow());
+        var stored = await chatStore.AddAsync(channelId, DisplayName, normalized, time.GetUtcNow());
         var message = ChatMessageDto.From(stored, Context.ConnectionId);
-        await Clients.Group(GroupName(self.Room)).ChatMessage(message);
+        await Clients.Group(ChatPresence.GroupName(channel)).ChatMessage(message);
         return message;
     }
 
-    /// <summary>Uma página do histórico da sua sala: as mais recentes antes de <paramref name="beforeId"/>.</summary>
+    /// <summary>Uma página do histórico do chat aberto: as mais recentes antes de <paramref name="beforeId"/>.</summary>
     public async Task<ChatHistoryDto> GetChatHistory(long? beforeId)
     {
         var (_, channelId) = await RequireChatAccessAsync();
@@ -215,15 +254,16 @@ public sealed class VoiceHub(
         return new ChatHistoryDto(messages, hasMore);
     }
 
+    /// <summary>Avisa quem está com o mesmo chat aberto (vai com o nome: nem todos estão na chamada).</summary>
     public async Task Typing()
     {
-        var self = await registry.GetAsync(Context.ConnectionId);
-        if (self is null || !chatLimiter.TryAcquireTyping(Context.ConnectionId))
+        var channel = chats.GetChannel(Context.ConnectionId);
+        if (channel is null || !chatLimiter.TryAcquireTyping(Context.ConnectionId))
         {
             return;
         }
 
-        await Clients.OthersInGroup(GroupName(self.Room)).UserTyping(Context.ConnectionId);
+        await Clients.OthersInGroup(ChatPresence.GroupName(channel)).UserTyping(Context.ConnectionId, DisplayName);
     }
 
     /// <summary>

@@ -171,7 +171,7 @@ vem da conta.
 
 Como no Discord: barra de servidores à esquerda, canais na barra lateral. Qualquer pessoa com conta
 cria servidores (botão **+**); cada servidor nasce com o canal de voz **Geral** (a chamada e o chat
-são por canal). Clique no canal para entrar na chamada.
+são por canal). Clique no canal para entrar na chamada; o ícone de chat ao lado dele abre só o chat.
 
 - **Convites:** menu do servidor → *Convidar pessoas*: vale 1, 7 ou 30 dias, para 1, até 10 ou sem
   limite de pessoas (padrão: 7 dias, até 10). O mesmo link serve para quem já tem conta (um clique
@@ -180,23 +180,28 @@ são por canal). Clique no canal para entrar na chamada.
   membros; membros podem sair (o dono não — ele apaga o servidor).
 - **Autorização:** entrar no canal, ler e mandar no chat exigem ser membro (conferido no banco a
   cada ação); quem não é membro recebe 404. Ao sair do servidor, ou quando ele é apagado, o
-  servidor tira a pessoa da chamada (não depende do navegador obedecer).
+  servidor tira a pessoa da chamada e do chat (não depende do navegador obedecer).
 
 ## Chat de texto
 
-Botão de chat na barra de controles: o chat ocupa o palco e os blocos viram miniaturas no topo; clicar numa miniatura amplia o bloco e recolhe o chat (e o botão faz o inverso).
-As mensagens passam pelo hub (`SendChatMessage`, `GetChatHistory`, `Typing`) e ficam num arquivo
+Cada canal tem o seu chat, e **não é preciso estar na chamada** para ler e mandar mensagens. Fora
+da chamada, o palco mostra o chat do canal (com o botão *Entrar na chamada*). Na chamada, o botão de
+chat na barra de controles faz o chat ocupar o palco e os blocos viram miniaturas no topo; clicar
+numa miniatura amplia o bloco e recolhe o chat (e o botão faz o inverso).
+A conexão com o hub fica ligada enquanto o app está aberto. `OpenChat` escolhe o canal cujo chat a
+conexão recebe (um por vez, separado da sala de voz); as mensagens passam pelo hub
+(`SendChatMessage`, `GetChatHistory`, `Typing`) e ficam num arquivo
 **SQLite** (`ConnectionStrings:App`, padrão `storage/patoquack.db`, fora do git), atrás da interface
 `IChatStore` — trocar por PostgreSQL é escrever outra implementação.
 
-- **Histórico:** quem entra recebe as 50 mais recentes; "Carregar mensagens anteriores" busca mais.
+- **Histórico:** quem abre o chat recebe as 50 mais recentes; "Carregar mensagens anteriores" busca mais.
 - **Retenção:** mensagens com mais de `Chat:RetentionDays` (30) dias são apagadas (ao iniciar e a cada hora).
 - **Limites:** até 2.000 caracteres; 5 mensagens a cada 5 s por pessoa; texto sempre exibido como
   texto (nunca HTML); só links `http`/`https` viram clicáveis.
 - **Extras:** "Fulano está digitando…", linhas de sistema (entrou, saiu, começou/parou de transmitir —
-  geradas no navegador, não guardadas) e som para mensagem fora da vista (opção no menu ⋯).
-- **Privacidade:** não há login. **Quem souber o nome da sala lê o histórico guardado.** Use nomes de
-  sala difíceis de adivinhar e ajuste a retenção.
+  geradas no navegador, não guardadas; só quem está na chamada vê) e som para mensagem fora da vista
+  (opção no menu ⋯).
+- **Privacidade:** qualquer membro do servidor lê o histórico do canal (até a retenção apagar).
 
 ## Limitações conhecidas
 

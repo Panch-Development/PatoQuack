@@ -5,14 +5,15 @@ using PatoQuack.Server.Rooms;
 namespace PatoQuack.Server.Voice;
 
 /// <summary>
-/// Sair da sala (e parar a transmissão) avisando a sala. Fica fora do hub para que as rotas da API
-/// também possam tirar alguém da chamada: quem sai de um servidor, ou quando o servidor é apagado,
-/// é removido pelo SERVIDOR (não depende do navegador obedecer).
+/// Sair da sala (e parar a transmissão) avisando a sala, e fechar o chat aberto. Fica fora do hub
+/// para que as rotas da API também possam tirar alguém: quem sai de um servidor, ou quando o
+/// servidor é apagado, é removido da chamada E do chat pelo SERVIDOR (não depende do navegador
+/// obedecer).
 /// </summary>
 public sealed class VoicePresence(
     IRoomRegistry registry,
+    ChatPresence chats,
     IHubContext<VoiceHub, IVoiceClient> hub,
-    ChatRateLimiter chatLimiter,
     ILogger<VoicePresence> logger)
 {
     public static string GroupName(string room) => $"room:{room}";
@@ -31,7 +32,6 @@ public sealed class VoicePresence(
 
     public async Task LeaveAsync(string connectionId)
     {
-        chatLimiter.Forget(connectionId);
         // Encerra a transmissão antes de sair, para a sala receber StreamStopped.
         // (RemoveAsync também limpa o transmissor, caso um StartStream chegue no meio.)
         await StopStreamAsync(connectionId);
@@ -47,33 +47,52 @@ public sealed class VoicePresence(
         logger.LogInformation("{ConnectionId} ({Name}) saiu da sala {Room}", connectionId, removed.Name, removed.Room);
     }
 
-    /// <summary>Tira a conta das salas indicadas (ex.: canais de um servidor do qual ela saiu).</summary>
+    /// <summary>Fecha o chat que a conexão estava lendo (se algum).</summary>
+    public async Task CloseChatAsync(string connectionId)
+    {
+        if (chats.Remove(connectionId) is { } channel)
+        {
+            await hub.Groups.RemoveFromGroupAsync(connectionId, ChatPresence.GroupName(channel));
+        }
+    }
+
+    /// <summary>Tira a conta da chamada e do chat dos canais indicados (ex.: ela saiu do servidor).</summary>
     public async Task EvictUserAsync(string userId, IReadOnlyCollection<string> rooms, string reason)
     {
-        foreach (var p in await registry.GetByUserAsync(userId))
-        {
-            if (rooms.Contains(p.Room))
-            {
-                await KickAsync(p, reason);
-            }
-        }
+        var inCall = (await registry.GetByUserAsync(userId)).Where(p => rooms.Contains(p.Room)).Select(p => p.ConnectionId);
+        var reading = chats.InChannels(rooms, userId).Select(s => s.ConnectionId);
+        await KickAsync(inCall.Concat(reading).Distinct().ToList(), rooms, reason);
     }
 
-    /// <summary>Tira todo mundo das salas (ex.: o servidor foi apagado).</summary>
+    /// <summary>Tira todo mundo da chamada e do chat dos canais (ex.: o servidor foi apagado).</summary>
     public async Task EvictRoomsAsync(IEnumerable<string> rooms, string reason)
     {
-        foreach (var room in rooms)
+        var list = rooms.ToList();
+        var connections = new List<string>();
+        foreach (var room in list)
         {
-            foreach (var p in await registry.GetParticipantsAsync(room))
-            {
-                await KickAsync(p, reason);
-            }
+            connections.AddRange((await registry.GetParticipantsAsync(room)).Select(p => p.ConnectionId));
         }
+
+        connections.AddRange(chats.InChannels(list).Select(s => s.ConnectionId));
+        await KickAsync(connections.Distinct().ToList(), list, reason);
     }
 
-    private async Task KickAsync(Participant p, string reason)
+    /// <summary>Um aviso por conexão; depois sai da chamada e do chat que forem desses canais.</summary>
+    private async Task KickAsync(IReadOnlyList<string> connections, IReadOnlyCollection<string> rooms, string reason)
     {
-        await hub.Clients.Client(p.ConnectionId).Kicked(reason);
-        await LeaveAsync(p.ConnectionId);
+        foreach (var connectionId in connections)
+        {
+            await hub.Clients.Client(connectionId).Kicked(reason);
+            if (await registry.GetAsync(connectionId) is { } p && rooms.Contains(p.Room))
+            {
+                await LeaveAsync(connectionId);
+            }
+
+            if (chats.GetChannel(connectionId) is { } channel && rooms.Contains(channel) && chats.RemoveIf(connectionId, channel))
+            {
+                await hub.Groups.RemoveFromGroupAsync(connectionId, ChatPresence.GroupName(channel));
+            }
+        }
     }
 }

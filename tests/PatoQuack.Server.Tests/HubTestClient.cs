@@ -22,7 +22,7 @@ internal sealed class HubTestClient
         Listen("StreamStopped", typeof(string));
         Listen("ViewerChanged", typeof(string), typeof(bool));
         Listen("ChatMessage", typeof(ChatMessageDto));
-        Listen("UserTyping", typeof(string));
+        Listen("UserTyping", typeof(string), typeof(string));
         Listen("Kicked", typeof(string));
         Listen("ReceiveOffer", typeof(string), typeof(SessionDescriptionDto));
         Listen("ReceiveAnswer", typeof(string), typeof(SessionDescriptionDto));
@@ -38,6 +38,9 @@ internal sealed class HubTestClient
 
     public Task<JoinRoomResultDto> JoinWithStreamAsync(int channelId) =>
         Connection.InvokeAsync<JoinRoomResultDto>("JoinRoom", channelId);
+
+    /// <summary>Abre o chat do canal (sem entrar na chamada).</summary>
+    public Task OpenChatAsync(int channelId) => Connection.InvokeAsync("OpenChat", channelId);
 
     public async Task<object?[]> NextAsync(string method)
     {

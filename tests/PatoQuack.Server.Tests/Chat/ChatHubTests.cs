@@ -17,6 +17,7 @@ public sealed class ChatHubTests(PatoQuackFactory factory) : IClassFixture<PatoQ
         var bia = await JoinAsync("Bia");
         var outsider = await ConnectAsync("Outro");
         await outsider.JoinAsync(_otherRoom);
+        await outsider.OpenChatAsync(_otherRoom);
 
         var sent = await ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "  olá\r\nmundo  ");
         Assert.Equal("olá\nmundo", sent.Text);
@@ -72,16 +73,77 @@ public sealed class ChatHubTests(PatoQuackFactory factory) : IClassFixture<PatoQ
     }
 
     [Fact]
-    public async Task Too_long_messages_and_callers_outside_a_room_are_rejected()
+    public async Task Too_long_messages_and_callers_without_an_open_chat_are_rejected()
     {
         var ana = await JoinAsync("Ana");
         await ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", new string('a', 2000));
         var ex = await Assert.ThrowsAsync<HubException>(() => ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", new string('a', 2001)));
         Assert.Contains("2000", ex.Message);
 
+        // Na chamada mas sem abrir o chat: não manda nem lê.
         var lone = await ConnectAsync();
+        await lone.JoinAsync(_room);
         await Assert.ThrowsAsync<HubException>(() => lone.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi"));
         await Assert.ThrowsAsync<HubException>(() => lone.Connection.InvokeAsync<ChatHistoryDto>("GetChatHistory", (long?)null));
+    }
+
+    [Fact]
+    public async Task Chat_works_without_joining_the_call()
+    {
+        var ana = await ConnectAsync("Ana");
+        await ana.OpenChatAsync(_room); // só o chat, sem voz
+        var bia = await JoinAsync("Bia"); // na chamada e no chat
+
+        var fromAna = await ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "estou só no chat");
+        Assert.Equal("Ana", fromAna.AuthorName);
+        Assert.Equal(fromAna, (ChatMessageDto)(await bia.NextAsync("ChatMessage"))[0]!);
+
+        await bia.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "estou na chamada");
+        Assert.Equal(fromAna, (ChatMessageDto)(await ana.NextAsync("ChatMessage"))[0]!); // a própria
+        Assert.Equal("estou na chamada", ((ChatMessageDto)(await ana.NextAsync("ChatMessage"))[0]!).Text);
+
+        var history = await ana.Connection.InvokeAsync<ChatHistoryDto>("GetChatHistory", (long?)null);
+        Assert.Contains(history.Messages, m => m.Text == "estou na chamada");
+
+        // "Digitando" vem com o nome (quem só lê o chat não tem a lista da chamada).
+        await ana.Connection.InvokeAsync("Typing");
+        Assert.Equal([ana.Id, "Ana"], await bia.NextAsync("UserTyping"));
+    }
+
+    [Fact]
+    public async Task Switching_or_closing_the_chat_stops_its_messages()
+    {
+        var ana = await ConnectAsync("Ana");
+        await ana.OpenChatAsync(_room);
+        var bia = await ConnectAsync("Bia");
+        await bia.OpenChatAsync(_room);
+        var caio = await ConnectAsync("Caio");
+        await caio.OpenChatAsync(_otherRoom);
+
+        await ana.OpenChatAsync(_otherRoom); // troca: sai do chat anterior
+        await bia.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "na principal");
+        await caio.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "na outra");
+        Assert.Equal("na outra", ((ChatMessageDto)(await ana.NextAsync("ChatMessage"))[0]!).Text);
+
+        await bia.Connection.InvokeAsync("CloseChat");
+        await Assert.ThrowsAsync<HubException>(() => bia.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "fechado"));
+        await caio.OpenChatAsync(_room);
+        await caio.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "na principal de novo");
+        // A Bia só recebeu a própria mensagem de antes de fechar.
+        Assert.Equal("na principal", ((ChatMessageDto)(await bia.NextAsync("ChatMessage"))[0]!).Text);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => bia.NextAsync("ChatMessage"));
+    }
+
+    [Fact]
+    public async Task Opening_the_chat_requires_membership()
+    {
+        var owner = await factory.CreateUserAsync("Dona de fora");
+        var (_, foreignChannel) = await factory.CreateServerAsync(owner.Id, "Alheio");
+        var ana = await ConnectAsync("Ana");
+
+        await Assert.ThrowsAsync<HubException>(() => ana.OpenChatAsync(foreignChannel));
+        await Assert.ThrowsAsync<HubException>(() => ana.OpenChatAsync(999_999));
+        await Assert.ThrowsAsync<HubException>(() => ana.Connection.InvokeAsync<ChatHistoryDto>("GetChatHistory", (long?)null));
     }
 
     [Fact]
@@ -112,15 +174,17 @@ public sealed class ChatHubTests(PatoQuackFactory factory) : IClassFixture<PatoQ
         await bia.Connection.InvokeAsync("Typing"); // logo em seguida: ignorado
         await caio.Connection.InvokeAsync("Typing");
 
-        Assert.Equal([bia.Id], await ana.NextAsync("UserTyping"));
-        Assert.Equal([caio.Id], await ana.NextAsync("UserTyping")); // o 2º da Bia não chegou
-        Assert.Equal([caio.Id], await bia.NextAsync("UserTyping")); // a Bia não recebe o próprio
+        Assert.Equal([bia.Id, "Bia"], await ana.NextAsync("UserTyping"));
+        Assert.Equal([caio.Id, "Caio"], await ana.NextAsync("UserTyping")); // o 2º da Bia não chegou
+        Assert.Equal([caio.Id, "Caio"], await bia.NextAsync("UserTyping")); // a Bia não recebe o próprio
     }
 
     private async Task<HubTestClient> JoinAsync(string name)
     {
+        // Como o app: entra na chamada e abre o chat do mesmo canal.
         var client = await ConnectAsync(name);
         await client.JoinAsync(_room);
+        await client.OpenChatAsync(_room);
         return client;
     }
 

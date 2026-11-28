@@ -17,7 +17,9 @@ const $ = (id) => document.getElementById(id);
  * @param {{
  *   onSelect: (server: Server | null) => void,
  *   onJoinChannel: (server: Server, channel: Channel) => void,
+ *   onOpenChat: (server: Server, channel: Channel) => void,
  *   activeChannelId: () => number | null,
+ *   chatChannelId: () => number | null,
  *   joining: () => boolean,
  *   paintAvatar: (el: HTMLElement, name: string) => void,
  *   onStatus: (message: string, level?: string) => void,
@@ -93,6 +95,7 @@ export function createServersUi(options) {
 
   function renderChannels() {
     const active = options.activeChannelId();
+    const reading = options.chatChannelId();
     const voice = current?.channels.filter((c) => c.kind === 'voice') ?? [];
     ui.channels.replaceChildren(...voice.map((c) => {
       const li = document.createElement('li');
@@ -104,18 +107,26 @@ export function createServersUi(options) {
       btn.setAttribute('aria-current', String(c.id === active));
       btn.disabled = options.joining();
       btn.title = c.id === active ? `Você está em ${c.name}` : `Entrar em ${c.name}`;
-      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      icon.setAttribute('class', 'icon');
-      icon.setAttribute('aria-hidden', 'true');
-      const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-      use.setAttribute('href', '#i-volume');
-      icon.append(use);
+      const icon = svgIcon('#i-volume');
       const name = document.createElement('span');
       name.className = 'channel-name';
       name.textContent = c.name;
       btn.append(icon, name);
       btn.addEventListener('click', () => { if (c.id !== options.activeChannelId()) options.onJoinChannel(current, c); });
-      li.append(btn);
+      // Abre só o chat do canal (sem entrar na chamada).
+      const chatBtn = document.createElement('button');
+      chatBtn.type = 'button';
+      chatBtn.className = 'icon-btn small channel-chat-btn';
+      chatBtn.dataset.chatChannelId = String(c.id);
+      chatBtn.setAttribute('aria-pressed', String(c.id === reading));
+      chatBtn.setAttribute('aria-label', `Abrir chat de ${c.name}`);
+      chatBtn.title = `Abrir chat de ${c.name}`;
+      chatBtn.append(svgIcon('#i-chat'));
+      chatBtn.addEventListener('click', () => options.onOpenChat(current, c));
+      const row = document.createElement('div');
+      row.className = 'channel-row';
+      row.append(btn, chatBtn);
+      li.append(row);
       return li;
     }));
     options.afterChannels?.();
@@ -311,6 +322,16 @@ export function createServersUi(options) {
     get current() { return current; },
     serverOfChannel: (channelId) => servers.find((s) => s.channels.some((c) => c.id === channelId)) ?? null,
   };
+}
+
+function svgIcon(href) {
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('class', 'icon');
+  icon.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', href);
+  icon.append(use);
+  return icon;
 }
 
 /** Iniciais do servidor para o ícone: "Turma da Quinta" → "TQ". */

@@ -205,6 +205,8 @@
           <span class="stream-live">AO VIVO</span>
         </span>
         <button type="button" id="stop-watching-btn" class="header-btn" hidden>Parar de assistir</button>
+        <!-- Fora da chamada, com o chat do canal no palco -->
+        <button type="button" id="join-call-btn" class="primary join-call-btn">Entrar na chamada</button>
       </header>
 
       <div id="room-alert" class="alert" role="alert" data-level="warn" hidden>
@@ -242,7 +244,8 @@
         </p>
       </div>
 
-      <!-- Chat de texto (js/chat.js): ocupa o palco quando aberto (botão na barra de controles). -->
+      <!-- Chat de texto do canal (js/chat.js): ocupa o palco quando aberto (botão na barra de
+           controles). Fora da chamada, o palco mostra o chat do canal escolhido. -->
       <section id="chat-panel" class="chat" aria-labelledby="chat-title">
         <header class="chat-header">
           <svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>
@@ -251,7 +254,6 @@
             <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
           </button>
         </header>
-        <p class="chat-idle">Entre num canal de voz para ver e mandar mensagens.</p>
         <div id="chat-scroll" class="chat-scroll">
           <button type="button" id="chat-more" class="chat-more" hidden>Carregar mensagens anteriores</button>
           <p id="chat-start" class="chat-start" hidden>Começo da conversa em <strong id="chat-start-room"></strong>.</p>

@@ -94,6 +94,7 @@ builder.Services.AddSingleton<IRoomRegistry, InMemoryRoomRegistry>();
 builder.Services.Configure<ChatOptions>(builder.Configuration.GetSection(ChatOptions.SectionName));
 builder.Services.AddScoped<IChatStore, EfChatStore>();
 builder.Services.AddSingleton<ChatRateLimiter>();
+builder.Services.AddSingleton<ChatPresence>();
 builder.Services.AddSingleton<VoicePresence>();
 builder.Services.AddHostedService<ChatRetentionService>();
 

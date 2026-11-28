@@ -29,7 +29,6 @@ const dayFormat = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'lon
  *   loadHistory: (beforeId: number | null) => Promise<ChatHistoryDto>,
  *   typing: () => Promise<void>,
  *   myConnectionId: () => string | null,
- *   nameOf: (connectionId: string) => string | null,
  *   paintAvatar: (el: HTMLElement, name: string) => void,
  *   onUnreadChange?: (count: number) => void,
  *   onIncoming?: (info: { unseen: boolean }) => void,
@@ -46,7 +45,7 @@ export function createChat(options) {
   let unread = 0;
   let lastTypingSent = 0;
   let errorTimer = 0;
-  /** @type {Map<string, number>} connectionId → timer do "digitando" */
+  /** @type {Map<string, { name: string, timer: number }>} connectionId → quem digita */
   const typing = new Map();
 
   // ---- envio ----
@@ -338,22 +337,23 @@ export function createChat(options) {
 
   // ---- digitando ----
 
-  function onTyping(connectionId) {
-    if (!options.nameOf(connectionId)) return;
-    clearTimeout(typing.get(connectionId));
-    typing.set(connectionId, setTimeout(() => clearTyping(connectionId), TYPING_SHOW_MS));
+  /** O servidor manda o nome junto: quem só lê o chat não está na lista da chamada. */
+  function onTyping(connectionId, name) {
+    if (!name) return;
+    clearTimeout(typing.get(connectionId)?.timer);
+    typing.set(connectionId, { name, timer: setTimeout(() => clearTyping(connectionId), TYPING_SHOW_MS) });
     renderTyping();
   }
 
   function clearTyping(connectionId) {
     if (!connectionId || !typing.has(connectionId)) return;
-    clearTimeout(typing.get(connectionId));
+    clearTimeout(typing.get(connectionId).timer);
     typing.delete(connectionId);
     renderTyping();
   }
 
   function renderTyping() {
-    const names = [...typing.keys()].map(options.nameOf).filter(Boolean);
+    const names = [...typing.values()].map((t) => t.name);
     els.typing.textContent = names.length === 0 ? ''
       : names.length === 1 ? `${names[0]} está digitando…`
       : names.length === 2 ? `${names[0]} e ${names[1]} estão digitando…`
@@ -361,21 +361,21 @@ export function createChat(options) {
   }
 
   return {
-    /** Entrou numa sala: limpa e carrega a página mais recente do histórico. */
+    /** Abriu o chat de um canal: limpa e carrega a página mais recente do histórico. */
     async start(room) {
       this.reset();
       els.input.placeholder = `Conversar em #${room}`;
       els.startRoom.textContent = `#${room}`;
       await loadOlder();
     },
-    /** Saiu da sala: esquece tudo. */
+    /** Fechou o chat: esquece tudo. */
     reset() {
       seen = new Map();
       pinned = true;
       oldestId = null;
       unread = 0;
       options.onUnreadChange?.(0);
-      for (const t of typing.values()) clearTimeout(t);
+      for (const t of typing.values()) clearTimeout(t.timer);
       typing.clear();
       renderTyping();
       els.list.replaceChildren();
