@@ -286,14 +286,15 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Chat_messages_reach_the_channel_and_build_the_history()
+    public async Task Chat_messages_reach_who_opened_the_chat_and_build_the_history()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
         var other = await ConnectAsync("Outro");
-        await ana.JoinAsync(await ChannelAsync());
-        await bia.JoinAsync(await ChannelAsync());
-        await other.JoinAsync(await OtherChannelAsync());
+        var channel = await ChannelAsync();
+        await ana.OpenChatAsync(channel);
+        await bia.OpenChatAsync(channel);
+        await other.OpenChatAsync(await OtherChannelAsync());
 
         var sent = await ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "  oi\r\nbia  ");
         Assert.Equal("oi\nbia", sent.Text);
@@ -304,12 +305,13 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
         Assert.Equal(sent.Id, received.Id);
         Assert.False(other.HasPending("ChatMessage"));
 
+        // "Digitando" vai com o nome: quem só abriu o chat não conhece os participantes da chamada.
         await bia.Connection.InvokeAsync("Typing");
-        Assert.Equal([bia.Id], await ana.NextAsync("UserTyping"));
+        Assert.Equal([bia.Id, "Bia"], await ana.NextAsync("UserTyping"));
 
-        // Quem entra depois vê o histórico (sem connectionId do autor).
+        // Quem abre depois vê o histórico (sem connectionId do autor).
         var caio = await ConnectAsync("Caio");
-        await caio.JoinAsync(await ChannelAsync());
+        await caio.OpenChatAsync(channel);
         var history = await caio.Connection.InvokeAsync<ChatHistoryDto>("GetChatHistory", (long?)null);
         var message = Assert.Single(history.Messages);
         Assert.Equal(("oi\nbia", (string?)null), (message.Text, message.AuthorConnectionId));
@@ -317,10 +319,82 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Chat_is_independent_of_the_call()
+    {
+        var ana = await ConnectAsync("Ana");
+        var bia = await ConnectAsync("Bia");
+        var callChannel = await ChannelAsync();
+        var chatChannel = await OtherChannelAsync();
+
+        // Ana está na chamada de um canal e lê o chat de outro; Bia só lê o chat (sem chamada).
+        await ana.JoinAsync(callChannel);
+        await ana.OpenChatAsync(chatChannel);
+        await bia.OpenChatAsync(chatChannel);
+
+        await ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi");
+        Assert.Equal("oi", ((ChatMessageDto)(await bia.NextAsync("ChatMessage"))[0]!).Text);
+
+        // Sair da chamada não fecha o chat.
+        await ana.Connection.InvokeAsync("LeaveChannel");
+        await ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "ainda aqui");
+        Assert.Equal("ainda aqui", ((ChatMessageDto)(await bia.NextAsync("ChatMessage"))[0]!).Text);
+
+        // Entrar na chamada não abre chat nenhum.
+        var caio = await ConnectAsync("Caio");
+        await caio.JoinAsync(callChannel);
+        await Assert.ThrowsAsync<HubException>(() => caio.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi"));
+    }
+
+    [Fact]
+    public async Task Switching_or_closing_the_chat_stops_the_previous_one()
+    {
+        var ana = await ConnectAsync("Ana");
+        var bia = await ConnectAsync("Bia");
+        var first = await ChannelAsync();
+        var second = await OtherChannelAsync();
+        await ana.OpenChatAsync(first);
+        await bia.OpenChatAsync(first);
+
+        await bia.OpenChatAsync(second);
+        await ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "no primeiro");
+        Assert.Equal("no primeiro", ((ChatMessageDto)(await ana.NextAsync("ChatMessage"))[0]!).Text); // o eco para quem enviou
+        Assert.False(bia.HasPending("ChatMessage"));
+
+        // Reabrir o mesmo chat não tira do grupo.
+        await ana.OpenChatAsync(second);
+        await ana.OpenChatAsync(second);
+        await bia.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "no segundo");
+        Assert.Equal("no segundo", ((ChatMessageDto)(await ana.NextAsync("ChatMessage"))[0]!).Text);
+
+        await ana.Connection.InvokeAsync("CloseChat");
+        await bia.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "fechou");
+        Assert.False(ana.HasPending("ChatMessage"));
+        await Assert.ThrowsAsync<HubException>(() => ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi"));
+    }
+
+    [Fact]
+    public async Task Opening_a_chat_requires_a_channel_of_a_server_you_belong_to()
+    {
+        var channel = await ChannelAsync();
+        var outsider = await ConnectAsync("Fora", joinServer: false);
+
+        await Assert.ThrowsAsync<HubException>(() => outsider.OpenChatAsync(channel));
+        await Assert.ThrowsAsync<HubException>(() => outsider.OpenChatAsync(Guid.NewGuid().ToString()));
+        await Assert.ThrowsAsync<HubException>(() => outsider.OpenChatAsync("nao-e-guid"));
+        await Assert.ThrowsAsync<HubException>(() => outsider.Connection.InvokeAsync<ChatHistoryDto>("GetChatHistory", (long?)null));
+
+        // Quem não pôde abrir também não recebe as mensagens do canal.
+        var ana = await ConnectAsync("Ana");
+        await ana.OpenChatAsync(channel);
+        await ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "segredo");
+        Assert.False(outsider.HasPending("ChatMessage"));
+    }
+
+    [Fact]
     public async Task Chat_validates_text_and_limits_the_rate()
     {
         var ana = await ConnectAsync("Ana");
-        await ana.JoinAsync(await ChannelAsync());
+        await ana.OpenChatAsync(await ChannelAsync());
 
         await Assert.ThrowsAsync<HubException>(() => ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "   "));
         await Assert.ThrowsAsync<HubException>(() => ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", new string('a', 2001)));
@@ -336,7 +410,7 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Chat_requires_being_in_a_channel()
+    public async Task Chat_requires_an_open_chat()
     {
         var ana = await ConnectAsync("Ana");
         await Assert.ThrowsAsync<HubException>(() => ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi"));
@@ -344,32 +418,52 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Leaving_the_server_kicks_from_the_call_and_blocks_the_chat()
+    public async Task Leaving_the_server_kicks_from_the_call_and_the_chat_once_per_connection()
     {
         var ana = await ConnectAsync("Ana");
         var (bia, biaSession) = await ConnectWithSessionAsync("Bia");
-        await ana.JoinAsync(await ChannelAsync());
-        await bia.JoinAsync(await ChannelAsync());
+        var channel = await ChannelAsync();
+        await ana.JoinAsync(channel);
+        await ana.OpenChatAsync(channel);
+        await bia.JoinAsync(channel);
+        await bia.OpenChatAsync(channel);
         var biaId = bia.Id;
+
+        // Outra aba da Bia: só com o chat aberto, sem chamada.
+        var biaTab = await ConnectSessionAsync(biaSession);
+        await biaTab.OpenChatAsync(channel);
 
         (await biaSession.Client.PostAsync($"/api/servers/{_server!.Id}/leave", null)).EnsureSuccessStatusCode();
 
         Assert.Equal(["Você saiu do servidor."], await bia.NextAsync("Kicked"));
+        Assert.Equal(["Você saiu do servidor."], await biaTab.NextAsync("Kicked"));
         Assert.Equal([biaId], await ana.NextAsync("UserLeft"));
+        Assert.False(bia.HasPending("Kicked"));
+
         await Assert.ThrowsAsync<HubException>(() => bia.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi"));
+        await Assert.ThrowsAsync<HubException>(() => biaTab.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi"));
+        await Assert.ThrowsAsync<HubException>(() => biaTab.OpenChatAsync(channel));
+
+        await ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "tchau");
+        Assert.False(bia.HasPending("ChatMessage"));
+        Assert.False(biaTab.HasPending("ChatMessage"));
     }
 
     [Fact]
-    public async Task Deleting_a_channel_notifies_who_is_in_it()
+    public async Task Deleting_a_channel_notifies_the_call_and_the_chat()
     {
         var ana = await ConnectAsync("Ana");
-        var channel = await ChannelAsync();
+        var bia = await ConnectAsync("Bia");
+        var channel = await OtherChannelAsync();
         await ana.JoinAsync(channel);
+        await bia.OpenChatAsync(channel);
 
         var response = await _owner!.Client.DeleteAsync($"/api/servers/{_server!.Id}/channels/{channel}");
         response.EnsureSuccessStatusCode();
 
         Assert.Equal([channel], await ana.NextAsync("ChannelDeleted"));
+        Assert.Equal([channel], await bia.NextAsync("ChannelDeleted"));
+        await Assert.ThrowsAsync<HubException>(() => bia.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi"));
     }
 
     // ---- infraestrutura --------------------------------------------------
@@ -412,6 +506,12 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
             (await session.Client.PostAsync($"/api/invites/{_invite}/accept", null)).EnsureSuccessStatusCode();
         }
 
+        return (await ConnectSessionAsync(session), session);
+    }
+
+    /// <summary>Mais uma conexão (outra aba) com a sessão de um usuário já cadastrado.</summary>
+    private async Task<TestClient> ConnectSessionAsync(TestSession session)
+    {
         var testServer = db.Factory.Server;
         var connection = new HubConnectionBuilder()
             .WithUrl(new Uri(testServer.BaseAddress, VoiceHub.Path), options =>
@@ -425,7 +525,7 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
         var client = new TestClient(connection);
         await connection.StartAsync();
         _clients.Add(client);
-        return (client, session);
+        return client;
     }
 
     public async ValueTask DisposeAsync()
@@ -452,7 +552,7 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
             Listen("Kicked", typeof(string));
             Listen("ViewerChanged", typeof(string), typeof(bool));
             Listen("ChatMessage", typeof(ChatMessageDto));
-            Listen("UserTyping", typeof(string));
+            Listen("UserTyping", typeof(string), typeof(string));
             Listen("ReceiveOffer", typeof(string), typeof(SessionDescriptionDto));
             Listen("ReceiveAnswer", typeof(string), typeof(SessionDescriptionDto));
             Listen("ReceiveIceCandidate", typeof(string), typeof(IceCandidateDto));
@@ -466,6 +566,8 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
 
         public Task<JoinChannelResultDto> JoinWithStreamAsync(string channelId) =>
             Connection.InvokeAsync<JoinChannelResultDto>("JoinChannel", channelId);
+
+        public Task OpenChatAsync(string channelId) => Connection.InvokeAsync("OpenChat", channelId);
 
         public async Task<object?[]> NextAsync(string method)
         {

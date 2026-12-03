@@ -83,7 +83,7 @@ export class VoiceRoomStore {
   private readonly codecChoice: Promise<CodecChoice> = pickVideoCodec();
   private readonly _codec = signal<CodecChoice | null>(null);
 
-  /** Entradas, saídas, transmissões e chat — para o chat e outras telas. */
+  /** Entradas, saídas e transmissões — para as linhas de sistema do chat e outras telas. */
   readonly events = new Subject<VoiceEvent>();
 
   readonly phase = this._phase.asReadonly();
@@ -145,9 +145,6 @@ export class VoiceRoomStore {
   constructor() {
     void this.codecChoice.then((choice) => this._codec.set(choice));
     this.registerSignalingHandlers();
-    window.addEventListener('pagehide', () => {
-      if (this.inRoom()) void this.signaling.stopAsync();
-    });
   }
 
   get connectionId(): string | null {
@@ -209,7 +206,7 @@ export class VoiceRoomStore {
 
     try {
       this.setStatus('Conectando ao servidor…');
-      if (!this.signaling.isConnected) await this.signaling.startAsync();
+      await this.signaling.ensureConnectedAsync();
       await this.enterRoomAsync();
     } catch (error) {
       this.setStatus(`Não foi possível entrar: ${errorMessage(error)}`, 'error');
@@ -236,8 +233,7 @@ export class VoiceRoomStore {
     this.audioContext = null;
     this._deafened.set(false);
     this._joinedAt.set(null);
-
-    try { await this.signaling.stopAsync(); } catch { /* já estava parada */ }
+    // A conexão continua ligada: o chat do canal segue aberto fora da chamada.
 
     this._channel.set(null);
     if (wasInRoom && notifyServer) this.setStatus('Você saiu do canal.');
@@ -818,12 +814,6 @@ export class VoiceRoomStore {
         });
         void this.session?.setPeerVideoEnabledAsync(id, watching);
         void this.applyStreamBitrateAsync(); // o teto de upload é dividido entre quem assiste
-      },
-      chatMessage: (message) => {
-        if (this.inRoom()) this.events.next({ type: 'chat', message });
-      },
-      userTyping: (id) => {
-        if (this.inRoom()) this.events.next({ type: 'typing', id });
       },
       channelDeleted: (channelId) => {
         this._deletedChannelId.set(channelId);

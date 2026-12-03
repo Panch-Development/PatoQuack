@@ -46,7 +46,7 @@
             [focus]="focus()" [compact]="chatOpen()" [narrow]="narrow()"
             (tileClick)="onTileClick($event)" (quality)="qualityLabel.set($event)" />
   @if (chatOpen()) {
-    <pq-chat-panel [channelName]="store.channel()?.name ?? ''" (closed)="chatOpen.set(false)" />
+    <pq-chat-panel (closed)="chatOpen.set(false)" />
   }
 </div>
 

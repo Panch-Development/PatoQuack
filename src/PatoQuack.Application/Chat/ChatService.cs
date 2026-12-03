@@ -2,15 +2,16 @@ using Microsoft.Extensions.Options;
 using PatoQuack.Domain.Abstractions;
 using PatoQuack.Domain.Channels;
 using PatoQuack.Domain.Chat;
-using PatoQuack.Domain.Participants;
 using PatoQuack.Domain.Servers;
+using PatoQuack.Domain.Users;
 
 namespace PatoQuack.Application.Chat;
 
 public sealed class ChatService(
-    IParticipantRepository participants,
+    ChatSubscriptions subscriptions,
     IVoiceChannelRepository channels,
     IServerRepository servers,
+    IUserRepository users,
     IChatMessageRepository messages,
     IUnitOfWork unitOfWork,
     ChatRateLimiter limiter,
@@ -19,15 +20,44 @@ public sealed class ChatService(
 {
     public int MaxMessageLength => options.Value.MaxMessageLength;
 
-    public async Task<ChatSendResult> SendAsync(string connectionId, string? text, CancellationToken cancellationToken = default)
+    public async Task<ChatOpenResult> OpenAsync(string connectionId, Guid userId, Guid channelId, CancellationToken cancellationToken = default)
     {
-        var self = await participants.GetByConnectionIdAsync(connectionId, cancellationToken);
-        if (self is null)
+        var channel = await channels.GetByIdAsync(channelId, cancellationToken);
+        var user = channel is null ? null : await users.GetByIdAsync(userId, cancellationToken);
+        if (channel is null || user is null)
         {
-            return new ChatSendResult(ChatSendStatus.NotInChannel);
+            return new ChatOpenResult(ChatOpenStatus.NotFound);
         }
 
-        if (!await CanAsync(self, ServerPermission.SendMessages, cancellationToken))
+        var subscription = new ChatSubscription(connectionId, userId, user.Name, channel.ServerId, channel.Id);
+        var previous = subscriptions.Set(subscription);
+
+        if (!await CanAsync(userId, channel.ServerId, ServerPermission.ViewChannels, cancellationToken))
+        {
+            subscriptions.RemoveIf(connectionId, channel.Id);
+            return new ChatOpenResult(ChatOpenStatus.NotFound, Previous: previous);
+        }
+
+        return new ChatOpenResult(ChatOpenStatus.Opened, subscription, previous);
+    }
+
+    public ChatSubscription? Close(string connectionId) => subscriptions.Remove(connectionId);
+
+    public bool IsReading(string connectionId, Guid channelId) => subscriptions.Get(connectionId)?.ChannelId == channelId;
+
+    public IReadOnlyList<string> ListConnections(Guid userId, Guid serverId) => subscriptions.ListConnections(userId, serverId);
+
+    public IReadOnlyList<ChatSubscription> CloseChannels(IReadOnlyCollection<Guid> channelIds) => subscriptions.RemoveChannels(channelIds);
+
+    public async Task<ChatSendResult> SendAsync(string connectionId, string? text, CancellationToken cancellationToken = default)
+    {
+        var self = subscriptions.Get(connectionId);
+        if (self is null)
+        {
+            return new ChatSendResult(ChatSendStatus.NoChatOpen);
+        }
+
+        if (!await CanAsync(self.UserId, self.ServerId, ServerPermission.SendMessages, cancellationToken))
         {
             return new ChatSendResult(ChatSendStatus.NotAllowed);
         }
@@ -44,7 +74,7 @@ public sealed class ChatService(
             return new ChatSendResult(ChatSendStatus.TooFast);
         }
 
-        var message = new ChatMessage(self.ChannelId, self.UserId, self.Name, normalized, timeProvider.GetUtcNow());
+        var message = new ChatMessage(self.ChannelId, self.UserId, self.UserName, normalized, timeProvider.GetUtcNow());
         await messages.AddAsync(message, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return new ChatSendResult(ChatSendStatus.Sent, message);
@@ -52,8 +82,8 @@ public sealed class ChatService(
 
     public async Task<ChatHistoryPage?> GetHistoryAsync(string connectionId, long? beforeId, CancellationToken cancellationToken = default)
     {
-        var self = await participants.GetByConnectionIdAsync(connectionId, cancellationToken);
-        if (self is null || !await CanAsync(self, ServerPermission.ViewChannels, cancellationToken))
+        var self = subscriptions.Get(connectionId);
+        if (self is null || !await CanAsync(self.UserId, self.ServerId, ServerPermission.ViewChannels, cancellationToken))
         {
             return null;
         }
@@ -65,17 +95,17 @@ public sealed class ChatService(
         return new ChatHistoryPage(hasMore ? page.Skip(1).ToList() : page, hasMore);
     }
 
-    public async Task<Participant?> TryTypingAsync(string connectionId, CancellationToken cancellationToken = default)
+    public ChatSubscription? TryTyping(string connectionId)
     {
-        if (!limiter.TryAcquireTyping(connectionId))
-        {
-            return null;
-        }
-
-        return await participants.GetByConnectionIdAsync(connectionId, cancellationToken);
+        var self = subscriptions.Get(connectionId);
+        return self is not null && limiter.TryAcquireTyping(connectionId) ? self : null;
     }
 
-    public void Forget(string connectionId) => limiter.Forget(connectionId);
+    public void Forget(string connectionId)
+    {
+        subscriptions.Remove(connectionId);
+        limiter.Forget(connectionId);
+    }
 
     public Task<int> DeleteExpiredAsync(CancellationToken cancellationToken = default)
     {
@@ -85,16 +115,15 @@ public sealed class ChatService(
             : messages.DeleteOlderThanAsync(timeProvider.GetUtcNow().AddDays(-days), cancellationToken);
     }
 
-    private async Task<bool> CanAsync(Participant self, ServerPermission permission, CancellationToken cancellationToken)
+    private async Task<bool> CanAsync(Guid userId, Guid serverId, ServerPermission permission, CancellationToken cancellationToken)
     {
-        var channel = await channels.GetByIdAsync(self.ChannelId, cancellationToken);
-        var server = channel is null ? null : await servers.GetByIdAsync(channel.ServerId, cancellationToken);
+        var server = await servers.GetByIdAsync(serverId, cancellationToken);
         if (server is null)
         {
             return false;
         }
 
-        var isMember = server.IsOwner(self.UserId) || await servers.IsMemberAsync(server.Id, self.UserId, cancellationToken);
-        return ServerPermissions.For(server, self.UserId, isMember).HasFlag(permission);
+        var isMember = server.IsOwner(userId) || await servers.IsMemberAsync(server.Id, userId, cancellationToken);
+        return ServerPermissions.For(server, userId, isMember).HasFlag(permission);
     }
 }

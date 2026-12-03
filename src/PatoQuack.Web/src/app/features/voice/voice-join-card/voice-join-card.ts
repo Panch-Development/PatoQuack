@@ -20,7 +20,7 @@ import { Avatar, Button, Card, Label } from '../../../shared/ui';
         <pq-label tone="muted" size="sm">Você entra como <strong>{{ userName() }}</strong></pq-label>
       </div>
       <button pqButton type="button" variant="primary" block [loading]="busy()" (click)="join.emit()">
-        {{ busy() ? 'Entrando…' : 'Entrar na voz' }}
+        {{ busy() ? 'Entrando…' : 'Entrar na chamada' }}
       </button>
     </pq-card>
   `,

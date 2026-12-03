@@ -13,6 +13,7 @@ public static class DependencyInjection
     {
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<ChatRateLimiter>();
+        services.AddSingleton<ChatSubscriptions>();
         services.AddScoped<IChatService, ChatService>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IServerService, ServerService>();

@@ -84,6 +84,12 @@ export class VoiceRoom {
     media.addEventListener('change', onMedia);
     document.addEventListener('fullscreenchange', onFullscreen);
 
+    // Ícone de chat na lista de canais: mostra o painel (com o chat que o ChatStore abriu).
+    const revealedAt = this.chat.revealRequest();
+    effect(() => {
+      if (this.chat.revealRequest() !== revealedAt) this.chatOpen.set(true);
+    });
+
     // A transmissão acabou: volta para a grade.
     effect(() => {
       if (!this.store.streamer() && this.focus() === STREAM_KEY) this.focus.set(null);

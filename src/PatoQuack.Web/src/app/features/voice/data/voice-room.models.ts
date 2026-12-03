@@ -41,9 +41,7 @@ export type VoiceEvent =
   | { type: 'joined'; id: string; name: string }
   | { type: 'left'; id: string; name: string }
   | { type: 'stream-started'; id: string; name: string; self: boolean }
-  | { type: 'stream-stopped'; id: string; name: string; self: boolean }
-  | { type: 'chat'; message: import('../../../core/signaling/voice.models').ChatMessageDto }
-  | { type: 'typing'; id: string };
+  | { type: 'stream-stopped'; id: string; name: string; self: boolean };
 
 /** Pedido de prévia antes de transmitir: a janela de prévia mostra e devolve a mídia (ou null). */
 export interface PreviewRequest {

@@ -17,16 +17,19 @@ public interface IVoiceClient
     /// <summary>Só para quem transmite: alguém começou (true) ou parou (false) de assistir.</summary>
     Task ViewerChanged(string viewerConnectionId, bool watching);
 
-    /// <summary>Mensagem de chat nova no canal (inclusive para quem enviou).</summary>
+    /// <summary>Mensagem nova no chat aberto (inclusive para quem enviou).</summary>
     Task ChatMessage(ChatMessageDto message);
 
-    /// <summary>Alguém está digitando (para os outros do canal).</summary>
-    Task UserTyping(string connectionId);
+    /// <summary>Alguém está digitando no chat aberto (vai com o nome: nem todos estão na chamada).</summary>
+    Task UserTyping(string connectionId, string name);
 
-    /// <summary>O canal foi apagado (ou o servidor dele). Quem estava nele já saiu da presença.</summary>
+    /// <summary>
+    /// O canal foi apagado (ou o servidor dele). Chega para quem estava na chamada e para quem lia o
+    /// chat dele, que já saíram de ambos.
+    /// </summary>
     Task ChannelDeleted(string channelId);
 
-    /// <summary>Você foi tirado do canal pelo servidor (ex.: saiu do servidor).</summary>
+    /// <summary>Você foi tirado da chamada e do chat pelo servidor (ex.: saiu do servidor).</summary>
     Task Kicked(string reason);
 
     Task ReceiveOffer(string fromConnectionId, SessionDescriptionDto offer);

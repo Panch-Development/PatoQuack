@@ -63,8 +63,11 @@ dotnet ef database update --project src/PatoQuack.Infrastructure --startup-proje
 3. **Convite** (`/convite/:codigo`): mostra o servidor e o botão **Entrar no servidor**, que torna a
    pessoa membro.
 4. **Servidor** (`/s/:servidor`): à esquerda, os canais de voz. Todo servidor nasce com `#geral`.
-5. **Canal** (`/s/:servidor/c/:canal`): **Entrar na voz** (o nome exibido é o da conta). Com a voz
-   ligada, clicar em outro canal troca direto, sem soltar o microfone. Sair da tela desliga a voz.
+5. **Canal** (`/s/:servidor/c/:canal`): fora da chamada, a tela mostra o **chat do canal** (dá para
+   conversar sem entrar na voz) e o botão **Entrar na chamada** (o nome exibido é o da conta). Com a
+   voz ligada, clicar em outro canal troca direto, sem soltar o microfone. Sair da tela desliga a voz
+   e fecha o chat. O ícone de chat ao lado de cada canal abre, na chamada, o chat daquele canal no
+   painel sem sair da chamada.
 
 ### Na chamada
 
@@ -86,16 +89,23 @@ dotnet ef database update --project src/PatoQuack.Infrastructure --startup-proje
 
 ### Chat de texto
 
-Botão de chat na barra: o chat ocupa o palco e os blocos viram miniaturas no topo (clicar numa
-miniatura amplia o bloco e recolhe o chat). As mensagens passam pelo hub (`SendChatMessage`,
+O chat é **separado da chamada**: cada conexão lê o chat de um canal por vez (`OpenChat`/`CloseChat`
+no hub, grupo `chat:{canal}`), esteja na chamada ou não. Fora da chamada ele ocupa a tela do canal;
+na chamada, o botão de chat na barra o abre no palco e os blocos viram miniaturas no topo (clicar
+numa miniatura amplia o bloco e recolhe o chat). Ao entrar numa chamada (ou trocar de canal nela), o
+chat passa a ser o do canal da chamada. As mensagens passam pelo hub (`SendChatMessage`,
 `GetChatHistory`, `Typing`) e ficam na tabela `chat_messages`.
 
-- **Histórico:** ao entrar no canal vêm as 50 mais recentes; "Carregar mensagens anteriores" busca mais.
+A conexão com o hub fica ligada enquanto houver sessão (não só na chamada), com reconexão automática
+e, se ela desistir, novas tentativas espaçadas; ao voltar, o chat aberto é reaberto.
+
+- **Histórico:** ao abrir o chat vêm as 50 mais recentes; "Carregar mensagens anteriores" busca mais.
 - **Limites:** até 2.000 caracteres; 5 mensagens a cada 5 s por conexão; texto nunca vira HTML e só
   links `http`/`https` viram clicáveis (abrem em aba nova, `noopener`).
 - **Retenção:** mensagens com mais de `Chat:RetentionDays` (30) dias são apagadas (ao subir e a cada hora).
-- **Permissão:** enviar e ler exigem estar no canal e ser membro do servidor (conferido no banco a
-  cada ação, com a permissão `SendMessages`).
+- **Permissão:** abrir, ler e enviar exigem ser membro do servidor do canal (conferido no banco a
+  cada ação; enviar exige a permissão `SendMessages`). Sair do servidor ou apagá-lo (ou o canal)
+  tira a pessoa da chamada **e** do chat, com um aviso só por conexão.
 - **Extras:** "Fulano está digitando…", linhas de sistema (entrou, saiu, começou/parou de transmitir —
   geradas no navegador, não guardadas), "Novas mensagens ↓" e bipe para mensagem fora da vista.
 
@@ -193,7 +203,8 @@ Os testes do servidor precisam do Docker rodando: o Testcontainers sobe um Postg
 - `Voice/VoiceHubTests`: integração com servidor em memória e clientes SignalR reais
   logados por cookie (conexão sem login recusada, quem não é membro não entra, repasse de
   offer/answer/ICE, bloqueio entre canais, limite de 8, saída, desconexão, canal excluído, assistir
-  sob demanda, chat (histórico, validação, limite de envio) e expulsão ao sair do servidor).
+  sob demanda, chat (separado da chamada, troca/fechamento, permissão, histórico, validação,
+  limite de envio) e expulsão da chamada e do chat ao sair do servidor).
 
 O áudio em si (WebRTC) não tem teste automatizado: valide com o roteiro das duas abas acima.
 

@@ -43,6 +43,10 @@
                 <span class="hash" aria-hidden="true">#</span>
                 <pq-label truncate>{{ channel.name }}</pq-label>
               </a>
+              <button pqButton type="button" size="sm" class="icon"
+                      [variant]="voice.inRoom() && chat.channel()?.id === channel.id ? 'primary' : 'secondary'"
+                      [attr.aria-label]="'Abrir o chat de ' + channel.name" title="Abrir só o chat"
+                      (click)="openChat(channel)"><pq-icon name="chat" /></button>
               @if (store.can('manageChannels')) {
                 <button pqButton type="button" size="sm" class="icon" [attr.aria-label]="'Renomear ' + channel.name"
                         title="Renomear" (click)="openDialog({ kind: 'rename-channel', channel })">✎</button>

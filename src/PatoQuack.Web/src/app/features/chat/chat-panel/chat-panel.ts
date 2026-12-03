@@ -1,5 +1,6 @@
 import {
-  ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, computed, inject, input, output, signal, viewChild,
+  ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, booleanAttribute, computed, inject, input, output,
+  signal, viewChild,
 } from '@angular/core';
 import { Avatar, Icon } from '../../../shared/ui';
 import { ChatItem, ChatStore, MAX_CHAT_LENGTH } from '../chat.store';
@@ -23,8 +24,9 @@ interface Row {
 }
 
 /**
- * Chat do canal: lista (histórico + ao vivo), envio, "digitando" e não lidas.
- * O texto das mensagens nunca vira HTML: só nós de texto e links http/https.
+ * Chat do canal aberto no ChatStore (pode não ser o da chamada): lista (histórico + ao vivo),
+ * envio, "digitando" e não lidas. O texto das mensagens nunca vira HTML: só nós de texto e links
+ * http/https.
  */
 @Component({
   selector: 'pq-chat-panel',
@@ -34,10 +36,12 @@ interface Row {
   styleUrl: './chat-panel.css',
 })
 export class ChatPanel {
-  readonly channelName = input('');
+  /** Mostra o botão de fechar (na chamada o chat é um painel; fora dela ocupa a tela). */
+  readonly closable = input(true, { transform: booleanAttribute });
   readonly closed = output<void>();
 
   protected readonly chat = inject(ChatStore);
+  protected readonly channelName = computed(() => this.chat.channel()?.name ?? '');
   protected readonly maxLength = MAX_CHAT_LENGTH;
   protected readonly draft = signal('');
   protected readonly newBelow = signal(false);

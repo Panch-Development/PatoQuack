@@ -35,7 +35,7 @@ export interface SessionDescriptionDto {
   sdp: string;
 }
 
-/** Eventos que o servidor manda para o cliente (IVoiceClient no C#). */
+/** Eventos da chamada que o servidor manda para o cliente (IVoiceClient no C#). */
 export interface VoiceClientHandlers {
   userJoined(connectionId: string, name: string): void;
   userLeft(connectionId: string): void;
@@ -45,13 +45,25 @@ export interface VoiceClientHandlers {
   channelDeleted(channelId: string): void;
   /** Só para quem transmite: alguém começou/parou de assistir. */
   viewerChanged(viewerConnectionId: string, watching: boolean): void;
-  chatMessage(message: ChatMessageDto): void;
-  userTyping(connectionId: string): void;
   /** O servidor nos tirou do canal (ex.: saímos do servidor). */
   kicked(reason: string): void;
   receiveOffer(fromConnectionId: string, offer: RTCSessionDescriptionInit): void;
   receiveAnswer(fromConnectionId: string, answer: RTCSessionDescriptionInit): void;
   receiveIceCandidate(fromConnectionId: string, candidate: RTCIceCandidateInit): void;
+}
+
+/**
+ * Eventos do chat (IVoiceClient no C#). O chat é separado da chamada: chegam para quem abriu o
+ * chat de um canal, esteja na chamada ou não.
+ */
+export interface ChatClientHandlers {
+  chatMessage(message: ChatMessageDto): void;
+  /** Vem com o nome: quem só abriu o chat não conhece os participantes da chamada. */
+  userTyping(connectionId: string, name: string): void;
+  /** O canal foi apagado: o servidor já fechou o chat dele. */
+  channelDeleted(channelId: string): void;
+  /** O servidor nos tirou do servidor: o chat dele já foi fechado. */
+  kicked(reason: string): void;
 }
 
 /** O que a sessão WebRTC precisa da sinalização (permite trocar/mocar o transporte). */

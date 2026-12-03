@@ -3,7 +3,8 @@
   background: var(--pq-surface); border-radius: var(--pq-radius);
 }
 .head { display: flex; align-items: center; gap: var(--pq-space-2); padding: var(--pq-space-3) var(--pq-space-4); border-bottom: 1px solid rgb(255 255 255 / .06); }
-.head h2 { margin: 0; font-size: 1rem; flex: 1; }
+.head h2 { margin: 0; font-size: 1rem; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.head .where { margin-left: var(--pq-space-2); font-weight: 500; color: var(--pq-text-muted); }
 
 .icon-btn {
   display: inline-grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px;

@@ -23,8 +23,11 @@ namespace PatoQuack.Server.Voice;
 /// Assistir sob demanda: quem quer ver chama WatchStream; o hub avisa só quem transmite
 /// (ViewerChanged), que envia (e codifica) vídeo apenas para quem está assistindo.
 ///
-/// Chat de texto: SendChatMessage grava e repassa ao canal; GetChatHistory devolve páginas do
-/// histórico do próprio canal; Typing avisa os outros que alguém digita.
+/// Chat de texto: separado da chamada. OpenChat escolhe qual canal a conexão lê (grupo
+/// chat:{canal}, que reúne quem está na chamada e quem só abriu o chat); dá para ler o chat de um
+/// canal sem entrar na voz dele. SendChatMessage grava e repassa ao chat; GetChatHistory devolve
+/// páginas do histórico do chat aberto; Typing avisa os outros (com o nome: nem todos estão na
+/// chamada).
 ///
 /// Exige login (cookie da sessão). O nome exibido é o do usuário logado, e só membros do servidor
 /// entram nos canais dele.
@@ -44,6 +47,9 @@ public sealed class VoiceHub(
 
     /// <summary>Grupo SignalR de um canal (usado também pela API para avisar canais apagados).</summary>
     public static string GroupName(Guid channelId) => $"channel:{channelId:N}";
+
+    /// <summary>Grupo SignalR do chat de um canal: quem está com ele aberto, na chamada ou não.</summary>
+    public static string ChatGroupName(Guid channelId) => $"chat:{channelId:N}";
 
     public async Task<JoinChannelResultDto> JoinChannel(string channelId)
     {
@@ -110,6 +116,36 @@ public sealed class VoiceHub(
 
     // ---- chat de texto ----------------------------------------------------
 
+    /// <summary>
+    /// Passa a ler o chat do canal (deixando o anterior). Não exige estar na chamada. Entra no grupo
+    /// e só depois confere de novo a assinatura: se a pessoa foi tirada do servidor no meio, a
+    /// remoção pode ter acontecido antes de entrarmos no grupo, e aí desfazemos.
+    /// </summary>
+    public async Task OpenChat(string channelId)
+    {
+        var id = VoiceInput.ParseChannelId(channelId);
+        var result = await chat.OpenAsync(Context.ConnectionId, Context.User!.GetUserId(), id, Context.ConnectionAborted);
+
+        if (result.Previous is { } previous && (result.Status != ChatOpenStatus.Opened || previous.ChannelId != id))
+        {
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, ChatGroupName(previous.ChannelId));
+        }
+
+        if (result.Status != ChatOpenStatus.Opened)
+        {
+            throw new HubException("Canal não encontrado.");
+        }
+
+        await Groups.AddToGroupAsync(Context.ConnectionId, ChatGroupName(id));
+        if (!chat.IsReading(Context.ConnectionId, id))
+        {
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, ChatGroupName(id));
+            throw new HubException("Canal não encontrado.");
+        }
+    }
+
+    public Task CloseChat() => presence.CloseChatAsync(Context.ConnectionId);
+
     public async Task<ChatMessageDto> SendChatMessage(string text)
     {
         var result = await chat.SendAsync(Context.ConnectionId, text, Context.ConnectionAborted);
@@ -117,7 +153,7 @@ public sealed class VoiceHub(
         {
             throw new HubException(result.Status switch
             {
-                ChatSendStatus.NotInChannel => "Você não está em nenhum canal.",
+                ChatSendStatus.NoChatOpen => "Abra o chat de um canal primeiro.",
                 ChatSendStatus.NotAllowed => "Você não é mais membro deste servidor.",
                 ChatSendStatus.Empty => "A mensagem está vazia.",
                 ChatSendStatus.TooLong => $"A mensagem passou de {chat.MaxMessageLength} caracteres.",
@@ -127,24 +163,23 @@ public sealed class VoiceHub(
         }
 
         var message = ToDto(result.Message!, Context.ConnectionId);
-        await Clients.Group(GroupName(result.Message!.ChannelId)).ChatMessage(message);
+        await Clients.Group(ChatGroupName(result.Message!.ChannelId)).ChatMessage(message);
         return message;
     }
 
-    /// <summary>Uma página do histórico do seu canal: as mais recentes antes de <paramref name="beforeId"/>.</summary>
+    /// <summary>Uma página do histórico do chat aberto: as mais recentes antes de <paramref name="beforeId"/>.</summary>
     public async Task<ChatHistoryDto> GetChatHistory(long? beforeId)
     {
         var page = await chat.GetHistoryAsync(Context.ConnectionId, beforeId, Context.ConnectionAborted)
-                   ?? throw new HubException("Você não está em nenhum canal.");
+                   ?? throw new HubException("Abra o chat de um canal primeiro.");
         return new ChatHistoryDto(page.Messages.Select(m => ToDto(m, null)).ToList(), page.HasMore);
     }
 
     public async Task Typing()
     {
-        var self = await chat.TryTypingAsync(Context.ConnectionId, Context.ConnectionAborted);
-        if (self is not null)
+        if (chat.TryTyping(Context.ConnectionId) is { } self)
         {
-            await Clients.OthersInGroup(GroupName(self.ChannelId)).UserTyping(Context.ConnectionId);
+            await Clients.OthersInGroup(ChatGroupName(self.ChannelId)).UserTyping(Context.ConnectionId, self.UserName);
         }
     }
 
@@ -153,7 +188,7 @@ public sealed class VoiceHub(
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        await LeaveCurrentChannelAsync();
+        await presence.DisconnectAsync(Context.ConnectionId);
         await base.OnDisconnectedAsync(exception);
     }
 

@@ -3,8 +3,10 @@ import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angula
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { ChannelDto, MemberDto } from '../../../core/api/servers-api.models';
 import {
-  Avatar, Badge, Button, Card, ConfirmDialog, Dialog, Grid, GridItem, Label, PromptDialog, TextInput,
+  Avatar, Badge, Button, Card, ConfirmDialog, Dialog, Grid, GridItem, Icon, Label, PromptDialog, TextInput,
 } from '../../../shared/ui';
+import { ChatStore } from '../../chat/chat.store';
+import { VoiceRoomStore } from '../../voice/data/voice-room.store';
 import { ServerStore } from '../data/server.store';
 import { InviteDialog } from '../invite-dialog/invite-dialog';
 
@@ -38,7 +40,7 @@ type DialogState =
   selector: 'pq-server-page',
   imports: [
     ReactiveFormsModule, RouterLink, RouterLinkActive, RouterOutlet,
-    Avatar, Badge, Button, Card, ConfirmDialog, Dialog, Grid, GridItem, InviteDialog, Label, PromptDialog, TextInput,
+    Avatar, Badge, Button, Card, ConfirmDialog, Dialog, Grid, GridItem, Icon, InviteDialog, Label, PromptDialog, TextInput,
   ],
   // Fornecido no componente (e não na rota): o injetor de rota sobrevive à navegação e
   // reaproveitaria os dados de outra sessão. O canal (no router-outlet filho) enxerga este store.
@@ -52,6 +54,8 @@ export class ServerPage {
   readonly serverId = input.required<string>();
 
   protected readonly store = inject(ServerStore);
+  protected readonly voice = inject(VoiceRoomStore);
+  protected readonly chat = inject(ChatStore);
   private readonly router = inject(Router);
 
   protected readonly newChannel = new FormControl('', {
@@ -98,6 +102,19 @@ export class ServerPage {
   }
 
   // ---- diálogos --------------------------------------------------------
+
+  /**
+   * Ícone de chat do canal. Na chamada, abre o chat dele no painel sem sair da chamada (pode ser
+   * outro canal). Fora dela, a tela do canal já é o chat: só abre o canal.
+   */
+  protected openChat(channel: ChannelDto): void {
+    if (this.voice.inRoom()) {
+      void this.chat.openAsync({ id: channel.id, name: channel.name });
+      this.chat.reveal();
+    } else {
+      void this.router.navigate(['/s', this.serverId(), 'c', channel.id]);
+    }
+  }
 
   protected openDialog(state: DialogState): void {
     this.dialogError.set(null);

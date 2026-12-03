@@ -4,6 +4,7 @@ import { ChatMessageDto } from '../../core/signaling/voice.models';
 import { VoiceSignalingService } from '../../core/signaling/voice-signaling.service';
 import { errorMessage } from '../../core/util/error-message';
 import { VoiceRoomStore } from '../voice/data/voice-room.store';
+import { ChannelRef } from '../voice/data/voice-room.models';
 
 export const MAX_CHAT_LENGTH = 2000;
 const TYPING_SEND_MS = 3000; // avisa "digitando" no máximo a cada 3 s
@@ -15,28 +16,39 @@ export type ChatItem =
   | { kind: 'system'; key: string; text: string; sentAt: Date };
 
 /**
- * Chat de texto do canal atual: histórico paginado, mensagens ao vivo, "digitando", não lidas e
- * linhas de sistema. Acompanha a voz: entrou num canal, carrega o histórico dele; saiu, limpa.
+ * Chat de texto de um canal: histórico paginado, mensagens ao vivo, "digitando", não lidas e
+ * linhas de sistema. É separado da chamada: fora dela a tela do canal mostra o chat dele, e na
+ * chamada dá para ler o chat de outro canal (o ícone de chat na lista de canais). Ao entrar numa
+ * chamada (ou trocar de canal nela), o chat passa a ser o do canal da chamada.
  */
 @Injectable({ providedIn: 'root' })
 export class ChatStore {
   private readonly voice = inject(VoiceRoomStore);
   private readonly signaling = inject(VoiceSignalingService);
 
+  /** Canal cujo chat está aberto (ou sendo aberto). */
+  private readonly _channel = signal<ChannelRef | null>(null);
+  /** O servidor confirmou a abertura nesta conexão. */
+  private readonly _ready = signal(false);
   private readonly _items = signal<readonly ChatItem[]>([]);
   private readonly _hasMore = signal(false);
   private readonly _loading = signal(false);
   private readonly _error = signal<string | null>(null);
-  private readonly _typing = signal<ReadonlyMap<string, number>>(new Map());
+  /** Quem está digitando: connectionId → nome e o timer que apaga o aviso. */
+  private readonly _typing = signal<ReadonlyMap<string, { name: string; timer: number }>>(new Map());
   private readonly _unread = signal(0);
   private readonly _open = signal(false);
   private readonly _sound = signal(readBool('pq.chatSound', true));
+  /** Muda quando alguém pede para mostrar o painel do chat (ícone de chat na lista de canais). */
+  private readonly _revealRequest = signal(0);
   private seen = new Set<number>();
   private systemSeq = 0;
   private lastTypingSent = 0;
-  /** Muda a cada carga de canal: respostas atrasadas do canal anterior são ignoradas. */
+  /** Muda a cada abertura de chat: respostas atrasadas do chat anterior são ignoradas. */
   private generation = 0;
 
+  readonly channel = this._channel.asReadonly();
+  readonly ready = this._ready.asReadonly();
   readonly items = this._items.asReadonly();
   readonly hasMore = this._hasMore.asReadonly();
   readonly loading = this._loading.asReadonly();
@@ -44,9 +56,10 @@ export class ChatStore {
   readonly unread = this._unread.asReadonly();
   readonly open = this._open.asReadonly();
   readonly sound = this._sound.asReadonly();
+  readonly revealRequest = this._revealRequest.asReadonly();
   /** "Ana está digitando…" (ou vazio). */
   readonly typingText = computed(() => {
-    const names = [...this._typing().keys()].map((id) => this.voice.nameOfConnection(id)).filter((n): n is string => !!n);
+    const names = [...this._typing().values()].map((t) => t.name);
     return names.length === 0 ? ''
       : names.length === 1 ? `${names[0]} está digitando…`
       : names.length === 2 ? `${names[0]} e ${names[1]} estão digitando…`
@@ -54,19 +67,30 @@ export class ChatStore {
   });
 
   constructor() {
-    // Entrou num canal (ou trocou): recomeça com o histórico dele. Saiu: limpa.
+    // Entrou numa chamada (ou trocou de canal nela): o chat passa a ser o do canal da chamada.
+    const callChannelId = computed(() => (this.voice.inRoom() ? this.voice.channel()?.id ?? null : null));
     effect(() => {
-      const channelId = this.voice.inRoom() ? this.voice.channel()?.id : null;
+      if (!callChannelId()) return;
       untracked(() => {
-        this.reset();
-        if (channelId) void this.loadOlderAsync();
+        const channel = this.voice.channel();
+        if (channel) void this.openAsync(channel);
       });
+    });
+
+    this.signaling.setChatHandlers({
+      chatMessage: (message) => { if (this._ready()) this.add(message); },
+      userTyping: (id, name) => { if (this._ready()) this.onTyping(id, name); },
+      channelDeleted: (channelId) => { if (this._channel()?.id === channelId) this.closeLocally(); },
+      kicked: () => this.closeLocally(), // o servidor já fechou o chat
+    });
+    // Conexão nova (caiu e voltou): ela não está em grupo nenhum; reabre o mesmo chat.
+    this.signaling.onRestored(() => {
+      const channel = this._channel();
+      if (channel) void this.openAsync(channel, true);
     });
 
     const subscription = this.voice.events.subscribe((event) => {
       switch (event.type) {
-        case 'chat': this.add(event.message); break;
-        case 'typing': this.onTyping(event.id); break;
         case 'joined': this.system(`${event.name} entrou no canal`); break;
         case 'left': this.system(`${event.name} saiu do canal`); this.clearTyping(event.id); break;
         case 'stream-started': if (!event.self) this.system(`${event.name} começou a transmitir`); break;
@@ -75,6 +99,48 @@ export class ChatStore {
     });
     inject(DestroyRef).onDestroy(() => subscription.unsubscribe());
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.markRead(); });
+  }
+
+  /**
+   * Abre o chat do canal (sem entrar na chamada) e carrega o histórico. Já aberto, não faz nada
+   * (a não ser com `force`, depois de reconectar).
+   */
+  async openAsync(channel: ChannelRef, force = false): Promise<void> {
+    if (!force && this._channel()?.id === channel.id) {
+      if (this._channel()!.name !== channel.name) this._channel.set(channel);
+      return;
+    }
+
+    this.reset();
+    const generation = this.generation;
+    this._channel.set(channel);
+    this._loading.set(true);
+    try {
+      await this.signaling.ensureConnectedAsync();
+      if (generation !== this.generation) return;
+      await this.signaling.openChatAsync(channel.id);
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this._loading.set(false);
+      this._error.set(`Não foi possível abrir o chat de #${channel.name}: ${errorMessage(error)}`);
+      return;
+    }
+    if (generation !== this.generation) return; // trocou de canal no meio
+    this._ready.set(true);
+    this._loading.set(false);
+    await this.loadOlderAsync();
+  }
+
+  /** Fecha o chat (saiu da tela do canal). A conexão continua ligada. */
+  close(): void {
+    if (!this._channel()) return;
+    this.closeLocally();
+    if (this.signaling.isConnected) this.signaling.closeChatAsync().catch(() => {});
+  }
+
+  /** Pede para a tela mostrar o painel do chat (na chamada, ele pode estar recolhido). */
+  reveal(): void {
+    this._revealRequest.update((n) => n + 1);
   }
 
   setOpen(open: boolean): void {
@@ -124,7 +190,7 @@ export class ChatStore {
 
   /** Busca a página anterior do histórico e põe no topo. */
   async loadOlderAsync(): Promise<void> {
-    if (this._loading()) return;
+    if (!this._ready() || this._loading()) return;
     const generation = this.generation;
     const oldest = this._items().find((i) => i.kind === 'message');
     this._loading.set(true);
@@ -142,15 +208,21 @@ export class ChatStore {
     }
   }
 
+  private closeLocally(): void {
+    this.reset();
+    this._channel.set(null);
+  }
+
   private reset(): void {
     this.generation++;
+    this._ready.set(false);
     this.seen = new Set();
     this._items.set([]);
     this._hasMore.set(false);
     this._loading.set(false);
     this._error.set(null);
     this._unread.set(0);
-    for (const timer of this._typing().values()) clearTimeout(timer);
+    for (const typing of this._typing().values()) clearTimeout(typing.timer);
     this._typing.set(new Map());
   }
 
@@ -169,8 +241,9 @@ export class ChatStore {
     }
   }
 
+  /** Linha de sistema da chamada ("Ana entrou"): só se o chat aberto é o do canal da chamada. */
   private system(text: string): void {
-    if (!this.voice.inRoom()) return;
+    if (!this._ready() || !this.voice.inRoom() || this.voice.channel()?.id !== this._channel()?.id) return;
     this._items.update((items) => [...items, { kind: 'system', key: `s${++this.systemSeq}`, text, sentAt: new Date() }]);
   }
 
@@ -186,18 +259,18 @@ export class ChatStore {
     };
   }
 
-  private onTyping(connectionId: string): void {
-    const timers = new Map(this._typing());
-    clearTimeout(timers.get(connectionId));
-    timers.set(connectionId, window.setTimeout(() => this.clearTyping(connectionId), TYPING_SHOW_MS));
-    this._typing.set(timers);
+  private onTyping(connectionId: string, name: string): void {
+    const typing = new Map(this._typing());
+    clearTimeout(typing.get(connectionId)?.timer);
+    typing.set(connectionId, { name, timer: window.setTimeout(() => this.clearTyping(connectionId), TYPING_SHOW_MS) });
+    this._typing.set(typing);
   }
 
   private clearTyping(connectionId: string): void {
-    const timers = this._typing();
-    if (!timers.has(connectionId)) return;
-    clearTimeout(timers.get(connectionId));
-    const next = new Map(timers);
+    const typing = this._typing();
+    if (!typing.has(connectionId)) return;
+    clearTimeout(typing.get(connectionId)!.timer);
+    const next = new Map(typing);
     next.delete(connectionId);
     this._typing.set(next);
   }

@@ -1,9 +1,11 @@
 <header class="head">
   <pq-icon name="chat" />
-  <h2>Chat</h2>
-  <button type="button" class="icon-btn" aria-label="Fechar chat" title="Fechar chat" (click)="closed.emit()">
-    <pq-icon name="close" />
-  </button>
+  <h2>Chat @if (channelName()) {<span class="where">#{{ channelName() }}</span>}</h2>
+  @if (closable()) {
+    <button type="button" class="icon-btn" aria-label="Fechar chat" title="Fechar chat" (click)="closed.emit()">
+      <pq-icon name="close" />
+    </button>
+  }
 </header>
 
 <div class="scroll" #scroller (scroll)="onScroll()">
@@ -11,7 +13,7 @@
     <button type="button" class="more" [disabled]="chat.loading()" (click)="loadOlder()">
       {{ chat.loading() ? 'Carregando…' : 'Carregar mensagens anteriores' }}
     </button>
-  } @else if (!chat.loading()) {
+  } @else if (chat.ready() && !chat.loading()) {
     <p class="start">Começo da conversa em <strong>#{{ channelName() }}</strong>.</p>
   }
 

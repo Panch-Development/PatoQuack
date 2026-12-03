@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Http.HttpResults;
-using Microsoft.AspNetCore.SignalR;
 using PatoQuack.Application.Servers;
 using PatoQuack.Domain.Channels;
 using PatoQuack.Domain.Common;
@@ -84,7 +83,7 @@ public static class ServerEndpoints
     }
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteServerAsync(
-        Guid serverId, IServerService service, IHubContext<VoiceHub, IVoiceClient> hub, HttpContext http,
+        Guid serverId, IServerService service, VoicePresence presence, HttpContext http,
         CancellationToken cancellationToken)
     {
         var result = await service.DeleteServerAsync(http.User.GetUserId(), serverId, cancellationToken);
@@ -93,7 +92,7 @@ public static class ServerEndpoints
             return Problem(result.Status, "servidor", service);
         }
 
-        await NotifyChannelsDeletedAsync(hub, result.Value!);
+        await presence.ChannelsDeletedAsync(result.Value!.ChannelIds);
         return TypedResults.NoContent();
     }
 
@@ -115,7 +114,7 @@ public static class ServerEndpoints
     }
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteChannelAsync(
-        Guid serverId, Guid channelId, IServerService service, IHubContext<VoiceHub, IVoiceClient> hub, HttpContext http,
+        Guid serverId, Guid channelId, IServerService service, VoicePresence presence, HttpContext http,
         CancellationToken cancellationToken)
     {
         var result = await service.DeleteChannelAsync(http.User.GetUserId(), serverId, channelId, cancellationToken);
@@ -124,7 +123,7 @@ public static class ServerEndpoints
             return Problem(result.Status, "canal", service);
         }
 
-        await NotifyChannelsDeletedAsync(hub, result.Value!);
+        await presence.ChannelsDeletedAsync(result.Value!.ChannelIds);
         return TypedResults.NoContent();
     }
 
@@ -137,7 +136,7 @@ public static class ServerEndpoints
             : Problem(result.Status, "servidor", service);
     }
 
-    /// <summary>Sai do servidor e o servidor tira a pessoa da chamada (se estiver num canal dele).</summary>
+    /// <summary>Sai do servidor e o servidor tira a pessoa da chamada e do chat dos canais dele.</summary>
     private static async Task<Results<NoContent, ProblemHttpResult>> LeaveServerAsync(
         Guid serverId, IServerService service, VoicePresence presence, HttpContext http, CancellationToken cancellationToken)
     {
@@ -147,7 +146,7 @@ public static class ServerEndpoints
             return Problem(result.Status, "servidor", service);
         }
 
-        await presence.KickAsync(result.Value!, "Você saiu do servidor.");
+        await presence.KickFromServerAsync(http.User.GetUserId(), serverId, result.Value!, "Você saiu do servidor.");
         return TypedResults.NoContent();
     }
 
@@ -196,10 +195,6 @@ public static class ServerEndpoints
         var serverId = await service.AcceptInviteAsync(http.User.GetUserId(), inviteCode, cancellationToken);
         return serverId is { } id ? TypedResults.Ok(new AcceptInviteDto(id)) : InviteNotFound();
     }
-
-    /// <summary>Quem estava num canal apagado recebe ChannelDeleted e sai (a presença já foi apagada no banco).</summary>
-    private static Task NotifyChannelsDeletedAsync(IHubContext<VoiceHub, IVoiceClient> hub, DeletedChannels deleted) =>
-        Task.WhenAll(deleted.ChannelIds.Select(id => hub.Clients.Group(VoiceHub.GroupName(id)).ChannelDeleted(id.ToString())));
 
     private static ServerDto ToDto(ServerDetails details, Guid userId) => new(
         details.Server.Id,
