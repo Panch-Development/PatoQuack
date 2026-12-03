@@ -10,10 +10,11 @@ const person = (id: string, name: string, extra: Partial<RoomParticipant> = {}):
 
 describe('ParticipantList', () => {
   function setup() {
-    const views = signal<StreamView[]>([{
-      id: 'conn-b', name: 'Bia', camera: false, screen: true, key: 'stream:conn-b', local: false, participantId: 'b',
+    const view = (id: string, name: string): StreamView => ({
+      id: `conn-${id}`, name, camera: false, screen: true, key: `stream:conn-${id}`, local: false, participantId: id,
       watching: false, main: null, overlay: null,
-    }]);
+    });
+    const views = signal<StreamView[]>([view('b', 'Bia')]);
     const watched: string[] = [];
     const store = {
       participants: signal([person('local', 'Ana', { isLocal: true }), person('b', 'Bia', { muted: true }), person('c', 'Caio', { connection: 'failed' })]),
@@ -24,7 +25,7 @@ describe('ParticipantList', () => {
     };
     TestBed.configureTestingModule({ providers: [{ provide: VoiceRoomStore, useValue: store }] });
     const fixture = TestBed.createComponent(ParticipantList);
-    return { fixture, el: fixture.nativeElement as HTMLElement, views, watched };
+    return { fixture, el: fixture.nativeElement as HTMLElement, views, watched, view };
   }
 
   it('lista quem está na chamada com você, ao vivo, conexão e mutado', async () => {
@@ -72,5 +73,26 @@ describe('ParticipantList', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     await fixture.whenStable();
     expect(el.querySelector('pq-stream-card')).toBeNull();
+  });
+
+  it('cartão fixado por clique não troca nem fecha quando o mouse passa em outra linha', async () => {
+    const { fixture, el, views, view } = setup();
+    views.set([view('b', 'Bia'), view('c', 'Caio')]);
+    await fixture.whenStable();
+    const mouse = (type: string) => Object.assign(new Event(type), { pointerType: 'mouse' });
+
+    el.querySelector<HTMLElement>('li[data-id="b"]')!.click();
+    await fixture.whenStable();
+    const caio = el.querySelector<HTMLElement>('li[data-id="c"]')!;
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    caio.dispatchEvent(mouse('pointerenter'));
+    await wait(450); // parado em cima mais que a espera de abrir (350 ms)
+    await fixture.whenStable();
+    expect(el.querySelector('pq-stream-card .name')?.textContent).toBe('Bia');
+
+    caio.dispatchEvent(mouse('pointerleave'));
+    await wait(300); // mais que a espera de fechar (200 ms)
+    await fixture.whenStable();
+    expect(el.querySelector('pq-stream-card .name')?.textContent).toBe('Bia');
   });
 });

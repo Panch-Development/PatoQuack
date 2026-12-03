@@ -118,8 +118,9 @@ export class VoiceRoom {
       });
     });
 
-    // Quem está fora desta tela (o cartão de prévia) precisa saber o que está ampliado.
-    effect(() => this.store.setStageFocus(this.focus()));
+    // Quem está fora desta tela (o cartão de prévia) precisa saber o que está ampliado. Com o chat
+    // cobrindo o palco, nada está ampliado (os blocos viram miniaturas).
+    effect(() => this.store.setStageFocus(this.chatOpen() ? null : this.focus()));
 
     // A transmissão ampliada acabou: volta para a grade.
     effect(() => {

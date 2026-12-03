@@ -29,9 +29,17 @@ public sealed class ChatService(
             return new ChatOpenResult(ChatOpenStatus.NotFound);
         }
 
+        // Recusa comum (não é membro): nada muda, e o chat que a conexão já lia continua aberto.
+        if (!await CanAsync(userId, channel.ServerId, ServerPermission.ViewChannels, cancellationToken))
+        {
+            return new ChatOpenResult(ChatOpenStatus.NotFound);
+        }
+
         var subscription = new ChatSubscription(connectionId, userId, user.Name, channel.ServerId, channel.Id);
         var previous = subscriptions.Set(subscription);
 
+        // Confere de novo depois de assinar: se a pessoa saiu do servidor no meio, a remoção (que lista
+        // as assinaturas) pode ter passado antes da nossa; aí desfazemos.
         if (!await CanAsync(userId, channel.ServerId, ServerPermission.ViewChannels, cancellationToken))
         {
             subscriptions.RemoveIf(connectionId, channel.Id);

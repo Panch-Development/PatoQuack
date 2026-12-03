@@ -437,7 +437,9 @@ export class VoiceRoomStore {
     }
 
     if (this._alwaysPreview()[kind]) {
-      // Nada vai para a sala enquanto a prévia está aberta; cancelar encerra a captura.
+      // Nada vai para a sala enquanto a prévia está aberta; cancelar encerra a captura. Uma prévia
+      // só por vez: se a do outro tipo ainda está aberta (dois cliques seguidos), ela é cancelada.
+      this.cancelPreview();
       media = await new Promise<MediaStream | null>((resolve) => {
         this.previewResolve = resolve;
         this._preview.set({ kind, media: media! });
@@ -924,8 +926,10 @@ export class VoiceRoomStore {
         // O servidor já tirou todo mundo do canal; aqui só soltamos microfone e conexões.
         void this.leaveAsync(false).then(() => this.setStatus('Este canal foi excluído pelo dono do servidor.', 'warn'));
       },
-      kicked: (reason) => {
-        void this.leaveAsync(false).then(() => {
+      kicked: (reason, call) => {
+        // Só o que era do servidor de onde saímos foi desfeito: a chamada pode ser de outro servidor.
+        const left = call ? this.leaveAsync(false) : Promise.resolve();
+        void left.then(() => {
           this.setStatus(reason, 'warn');
           this._kicked.set({ reason, at: Date.now() });
         });

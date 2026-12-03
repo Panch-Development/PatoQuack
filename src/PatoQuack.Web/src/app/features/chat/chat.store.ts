@@ -81,7 +81,7 @@ export class ChatStore {
       chatMessage: (message) => { if (this._ready()) this.add(message); },
       userTyping: (id, name) => { if (this._ready()) this.onTyping(id, name); },
       channelDeleted: (channelId) => { if (this._channel()?.id === channelId) this.closeLocally(); },
-      kicked: () => this.closeLocally(), // o servidor já fechou o chat
+      kicked: (_reason, _call, chat) => { if (chat) this.closeLocally(); }, // o servidor já fechou o chat
     });
     // Conexão nova (caiu e voltou): ela não está em grupo nenhum; reabre o mesmo chat.
     this.signaling.onRestored(() => {
@@ -102,11 +102,11 @@ export class ChatStore {
   }
 
   /**
-   * Abre o chat do canal (sem entrar na chamada) e carrega o histórico. Já aberto, não faz nada
-   * (a não ser com `force`, depois de reconectar).
+   * Abre o chat do canal (sem entrar na chamada) e carrega o histórico. Já aberto (ou abrindo), não
+   * faz nada (a não ser com `force`, depois de reconectar). Se a abertura anterior falhou, tenta de novo.
    */
   async openAsync(channel: ChannelRef, force = false): Promise<void> {
-    if (!force && this._channel()?.id === channel.id) {
+    if (!force && this._channel()?.id === channel.id && (this._ready() || this._loading())) {
       if (this._channel()!.name !== channel.name) this._channel.set(channel);
       return;
     }

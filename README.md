@@ -111,8 +111,11 @@ e, se ela desistir, novas tentativas espaçadas; ao voltar, o chat aberto é rea
   links `http`/`https` viram clicáveis (abrem em aba nova, `noopener`).
 - **Retenção:** mensagens com mais de `Chat:RetentionDays` (30) dias são apagadas (ao subir e a cada hora).
 - **Permissão:** abrir, ler e enviar exigem ser membro do servidor do canal (conferido no banco a
-  cada ação; enviar exige a permissão `SendMessages`). Sair do servidor ou apagá-lo (ou o canal)
-  tira a pessoa da chamada **e** do chat, com um aviso só por conexão.
+  cada ação; enviar exige a permissão `SendMessages`). Sair do servidor tira a pessoa da chamada
+  **e** do chat dele, com um aviso `Kicked` só por conexão, dizendo do que ela saiu (uma aba pode estar
+  na chamada de um servidor e lendo o chat de outro: só o que é do servidor que ela deixou é desfeito).
+  Apagar o servidor ou o canal avisa com `ChannelDeleted`; quem estava na chamada e no chat recebe
+  dois, e o navegador trata como um.
 - **Extras:** "Fulano está digitando…", linhas de sistema (entrou, saiu, começou/parou de transmitir a câmera ou a tela —
   geradas no navegador, não guardadas), "Novas mensagens ↓" e bipe para mensagem fora da vista.
 

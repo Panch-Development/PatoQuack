@@ -45,8 +45,8 @@ export interface VoiceClientHandlers {
   channelDeleted(channelId: string): void;
   /** Só para quem transmite: alguém começou/parou de assistir (câmera e tela juntas). */
   viewerChanged(viewerConnectionId: string, watching: boolean): void;
-  /** O servidor nos tirou do canal (ex.: saímos do servidor). */
-  kicked(reason: string): void;
+  /** O servidor nos tirou da chamada e/ou do chat de um servidor (ex.: saímos dele). */
+  kicked(reason: string, call: boolean, chat: boolean): void;
   receiveOffer(fromConnectionId: string, offer: RTCSessionDescriptionInit): void;
   receiveAnswer(fromConnectionId: string, answer: RTCSessionDescriptionInit): void;
   receiveIceCandidate(fromConnectionId: string, candidate: RTCIceCandidateInit): void;
@@ -62,8 +62,8 @@ export interface ChatClientHandlers {
   userTyping(connectionId: string, name: string): void;
   /** O canal foi apagado: o servidor já fechou o chat dele. */
   channelDeleted(channelId: string): void;
-  /** O servidor nos tirou do servidor: o chat dele já foi fechado. */
-  kicked(reason: string): void;
+  /** O servidor nos tirou de um servidor: se `chat`, o chat que líamos (dele) já foi fechado. */
+  kicked(reason: string, call: boolean, chat: boolean): void;
 }
 
 /** O que a sessão WebRTC precisa da sinalização (permite trocar/mocar o transporte). */

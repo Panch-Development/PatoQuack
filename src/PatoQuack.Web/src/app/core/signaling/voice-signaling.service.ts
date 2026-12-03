@@ -136,6 +136,9 @@ export class VoiceSignalingService implements SignalingChannel {
       this.retryDelay = RETRY_FIRST_MS;
     } catch (error) {
       if (isUnauthorized(error)) this.sessionExpired();
+      // Falha ao ligar (servidor fora, rede): o SignalR não chama onclose nesse caso, então a nova
+      // tentativa é agendada aqui. Quando der certo, quem tinha algo aberto é avisado (onRestored).
+      else if (this.wanted && !this.suspended) this.scheduleRetry();
       throw error;
     }
   }
@@ -203,8 +206,8 @@ export class VoiceSignalingService implements SignalingChannel {
       try {
         await this.ensureConnectedAsync();
         this.notifyRestored();
-      } catch (error) {
-        if (!isUnauthorized(error) && this.wanted) this.scheduleRetry();
+      } catch {
+        // ensureConnectedAsync já agendou a próxima tentativa (ou a sessão acabou).
       }
     }, delay);
   }

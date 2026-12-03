@@ -36,7 +36,10 @@ public interface IVoiceClient
     Task ChannelDeleted(string channelId);
 
     /// <summary>Você foi tirado da chamada e do chat pelo servidor (ex.: saiu do servidor).</summary>
-    Task Kicked(string reason);
+    /// <param name="reason">Motivo, para mostrar.</param>
+    /// <param name="call">Saiu da chamada em que estava.</param>
+    /// <param name="chat">O chat que lia foi fechado.</param>
+    Task Kicked(string reason, bool call, bool chat);
 
     Task ReceiveOffer(string fromConnectionId, SessionDescriptionDto offer);
     Task ReceiveAnswer(string fromConnectionId, SessionDescriptionDto answer);

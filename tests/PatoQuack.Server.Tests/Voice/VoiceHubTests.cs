@@ -489,8 +489,8 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
 
         (await biaSession.Client.PostAsync($"/api/servers/{_server!.Id}/leave", null)).EnsureSuccessStatusCode();
 
-        Assert.Equal(["Você saiu do servidor."], await bia.NextAsync("Kicked"));
-        Assert.Equal(["Você saiu do servidor."], await biaTab.NextAsync("Kicked"));
+        Assert.Equal(["Você saiu do servidor.", true, true], await bia.NextAsync("Kicked"));
+        Assert.Equal(["Você saiu do servidor.", false, true], await biaTab.NextAsync("Kicked"));
         Assert.Equal([biaId], await ana.NextAsync("UserLeft"));
         Assert.False(bia.HasPending("Kicked"));
 
@@ -520,7 +520,60 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
         await Assert.ThrowsAsync<HubException>(() => bia.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi"));
     }
 
+    [Fact]
+    public async Task Leaving_a_server_keeps_the_call_of_another_server()
+    {
+        var ana = await ConnectAsync("Ana");
+        var (bia, biaSession) = await ConnectWithSessionAsync("Bia");
+        var channelA = await ChannelAsync();
+        var (channelB, inviteB, serverB) = await SecondServerAsync();
+        (await biaSession.Client.PostAsync($"/api/invites/{inviteB}/accept", null)).EnsureSuccessStatusCode();
+        await ana.JoinAsync(channelA);
+        await bia.JoinAsync(channelA);       // chamada no servidor A
+        await bia.OpenChatAsync(channelB);   // e, na mesma aba, o chat do servidor B
+
+        (await biaSession.Client.PostAsync($"/api/servers/{serverB}/leave", null)).EnsureSuccessStatusCode();
+
+        // Sai só do chat do B; a chamada no A continua.
+        Assert.Equal(["Você saiu do servidor.", false, true], await bia.NextAsync("Kicked"));
+        Assert.False(ana.HasPending("UserLeft"));
+        await bia.Connection.InvokeAsync("SetMuted", true);
+        Assert.Equal([bia.Id, true], await ana.NextAsync("UserMuted"));
+        await Assert.ThrowsAsync<HubException>(() => bia.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi"));
+    }
+
+    [Fact]
+    public async Task Refused_chat_keeps_the_chat_that_was_open()
+    {
+        var ana = await ConnectAsync("Ana");
+        var bia = await ConnectAsync("Bia");
+        var channel = await ChannelAsync();
+        await ana.OpenChatAsync(channel);
+        await bia.OpenChatAsync(channel);
+        var (otherChannel, _, _) = await SecondServerAsync(); // Ana não é membro
+
+        var ex = await Assert.ThrowsAsync<HubException>(() => ana.OpenChatAsync(otherChannel));
+        Assert.Contains("Canal não encontrado", ex.Message);
+
+        // O chat que a Ana lia continua aberto: envia e recebe.
+        await ana.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "ainda aqui");
+        Assert.Equal("ainda aqui", ((ChatMessageDto)(await bia.NextAsync("ChatMessage"))[0]!).Text);
+        await bia.Connection.InvokeAsync<ChatMessageDto>("SendChatMessage", "oi Ana");
+        await ana.NextAsync("ChatMessage"); // a própria mensagem
+        Assert.Equal("oi Ana", ((ChatMessageDto)(await ana.NextAsync("ChatMessage"))[0]!).Text);
+    }
+
     // ---- infraestrutura --------------------------------------------------
+
+    /// <summary>Outro servidor, de outro dono: canal padrão, convite sem limite e o id do servidor.</summary>
+    private async Task<(string Channel, string Invite, Guid Server)> SecondServerAsync()
+    {
+        var owner = await db.RegisterSessionAsync("Dono B");
+        var response = await owner.Client.PostAsJsonAsync("/api/servers", new NameRequest("Servidor B"));
+        var server = (await response.Content.ReadFromJsonAsync<ServerDto>())!;
+        var invite = await owner.Client.PostAsJsonAsync($"/api/servers/{server.Id}/invites", new CreateInviteRequest(30, null));
+        return (server.Channels[0].Id.ToString(), (await invite.Content.ReadFromJsonAsync<ServerInviteDto>())!.Code, server.Id);
+    }
 
     /// <summary>Canal padrão de um servidor criado por um dono próprio do teste.</summary>
     private async Task<string> ChannelAsync() => (await ServerAsync()).Channels[0].Id.ToString();
@@ -603,7 +656,7 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
             Listen("StreamStarted", typeof(string), typeof(string), typeof(string));
             Listen("StreamStopped", typeof(string), typeof(string));
             Listen("ChannelDeleted", typeof(string));
-            Listen("Kicked", typeof(string));
+            Listen("Kicked", typeof(string), typeof(bool), typeof(bool));
             Listen("ViewerChanged", typeof(string), typeof(bool));
             Listen("ChatMessage", typeof(ChatMessageDto));
             Listen("UserTyping", typeof(string), typeof(string));

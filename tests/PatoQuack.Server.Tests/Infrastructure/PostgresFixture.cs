@@ -29,7 +29,11 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     /// <summary>Servidor completo (API + hub) usando o banco do container.</summary>
     public WebApplicationFactory<Program> Factory => _factory ??= new WebApplicationFactory<Program>()
-        .WithWebHostBuilder(b => b.UseSetting($"ConnectionStrings:{PatoQuack.Infrastructure.DependencyInjection.ConnectionStringName}", ConnectionString));
+        .WithWebHostBuilder(b => b
+            .UseSetting($"ConnectionStrings:{PatoQuack.Infrastructure.DependencyInjection.ConnectionStringName}", ConnectionString)
+            // Todos os testes vêm do mesmo "IP" e cadastram muita gente em menos de um minuto: o
+            // limite por IP da API (200/min em desenvolvimento) não é o que se testa aqui.
+            .UseSetting($"{PatoQuack.Application.Users.AuthOptions.SectionName}:{nameof(PatoQuack.Application.Users.AuthOptions.RateLimitPerMinute)}", "100000"));
 
     /// <summary>Container de DI só com Application + Infrastructure (sem ASP.NET), para testar os serviços.</summary>
     public ServiceProvider CreateServices(int maxParticipantsPerChannel = 6, int maxChannelsPerServer = 50)

@@ -58,16 +58,28 @@ public sealed class VoicePresence(
 
     /// <summary>
     /// Tira o usuário da chamada e do chat dos canais do servidor (ex.: saiu dele). Cada conexão
-    /// afetada recebe um Kicked só, mesmo estando nas duas coisas.
+    /// afetada recebe um Kicked só, dizendo do que saiu: uma aba pode estar na chamada de um servidor
+    /// e lendo o chat de outro, e só o que é DESTE servidor é desfeito.
     /// </summary>
+    /// <param name="callConnectionIds">Conexões do usuário em chamadas deste servidor.</param>
     public async Task KickFromServerAsync(Guid userId, Guid serverId, IEnumerable<string> callConnectionIds, string reason)
     {
-        var connections = callConnectionIds.Union(chat.ListConnections(userId, serverId)).ToList();
-        foreach (var connectionId in connections)
+        var calls = callConnectionIds.ToHashSet();
+        var chats = chat.ListConnections(userId, serverId).ToHashSet();
+        foreach (var connectionId in calls.Union(chats))
         {
-            await hub.Clients.Client(connectionId).Kicked(reason);
-            await LeaveAsync(connectionId);
-            await CloseChatAsync(connectionId);
+            var fromCall = calls.Contains(connectionId);
+            var fromChat = chats.Contains(connectionId);
+            await hub.Clients.Client(connectionId).Kicked(reason, fromCall, fromChat);
+            if (fromCall)
+            {
+                await LeaveAsync(connectionId);
+            }
+
+            if (fromChat)
+            {
+                await CloseChatAsync(connectionId);
+            }
         }
     }
 

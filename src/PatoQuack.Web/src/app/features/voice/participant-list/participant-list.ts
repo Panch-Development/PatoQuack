@@ -172,7 +172,8 @@ export class ParticipantList {
   // ---- mouse ----
 
   protected onRowEnter(event: PointerEvent, id: string): void {
-    if (event.pointerType !== 'mouse') return;
+    // Fixado por clique/teclado: o mouse não troca nem fecha o cartão (só Esc ou clique fora).
+    if (event.pointerType !== 'mouse' || this.pinned) return;
     if (!this.streamOf(id)) {
       this.scheduleClose();
       return;
