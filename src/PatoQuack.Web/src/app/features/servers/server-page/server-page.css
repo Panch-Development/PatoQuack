@@ -19,6 +19,7 @@
 .section-title { text-transform: uppercase; letter-spacing: .06em; }
 .channel-row { display: flex; gap: var(--pq-space-1); min-width: 0; }
 .channel-row a { min-width: 0; }
+.participants { margin: 2px 0 6px 18px; }
 .icon { flex: none; padding-inline: 8px; }
 .hash { color: inherit; opacity: .7; }
 .new-channel { display: flex; gap: var(--pq-space-2); }

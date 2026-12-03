@@ -77,6 +77,13 @@ export class VoiceRoomStore {
    */
   private streamEventsDuringJoin: Set<string> | null = null;
 
+  // ---- palco (quem está fora da tela da chamada pede e vê o bloco ampliado) ----
+  /** Pedido para ampliar um bloco no palco (ex.: "Assistir" no cartão da lista de participantes). */
+  private readonly _focusRequest = signal<{ key: string; seq: number } | null>(null);
+  private focusSeq = 0;
+  /** Bloco ampliado no palco agora (a tela da chamada informa). */
+  private readonly _stageFocus = signal<string | null>(null);
+
   // ---- preferências ------------------------------------------------------
   private readonly _autoWatch = signal(readBool('pq.autoWatch', false));
   private readonly _quality = signal<Record<StreamKind, VideoQuality>>({ camera: loadQuality('camera'), screen: loadQuality('screen') });
@@ -109,6 +116,8 @@ export class VoiceRoomStore {
   readonly deafened = this._deafened.asReadonly();
   readonly joinedAt = this._joinedAt.asReadonly();
   readonly streamers = computed(() => [...this._streams().values()]);
+  readonly focusRequest = this._focusRequest.asReadonly();
+  readonly stageFocus = this._stageFocus.asReadonly();
   readonly watching = this._watching.asReadonly();
   readonly preview = this._preview.asReadonly();
   readonly autoWatch = this._autoWatch.asReadonly();
@@ -521,6 +530,18 @@ export class VoiceRoomStore {
     } catch (error) {
       this.setStatus(`Não foi possível ${watching ? 'começar a assistir' : 'parar de assistir'}: ${errorMessage(error)}`, 'warn');
     }
+  }
+
+  /** Começa a assistir (se não for a nossa) e pede para o palco ampliar o bloco dessa pessoa. */
+  async watchAndFocusAsync(streamerId: string): Promise<void> {
+    if (!this._streams().has(streamerId)) return;
+    this._focusRequest.set({ key: streamKey(streamerId), seq: ++this.focusSeq });
+    await this.setWatchingAsync(streamerId, true);
+  }
+
+  /** A tela da chamada informa qual bloco está ampliado (null = grade). */
+  setStageFocus(key: string | null): void {
+    this._stageFocus.set(key);
   }
 
   isWatching(streamerId: string): boolean {

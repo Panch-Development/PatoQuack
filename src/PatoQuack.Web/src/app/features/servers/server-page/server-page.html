@@ -54,6 +54,9 @@
                         title="Excluir" (click)="openDialog({ kind: 'delete-channel', channel })">✕</button>
               }
             </div>
+            @if (voice.inRoom() && voice.channel()?.id === channel.id) {
+              <pq-participant-list class="participants" />
+            }
           </ng-template>
         </pq-grid>
 

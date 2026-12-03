@@ -71,6 +71,11 @@ dotnet ef database update --project src/PatoQuack.Infrastructure --startup-proje
 
 ### Na chamada
 
+- **Participantes na barra lateral:** abaixo do canal em que você está, o tempo na chamada e quem
+  está nela (fala, mutado, conexão, "AO VIVO"). Na linha de quem transmite, um **cartão de prévia**
+  abre ao passar o mouse (ou ao clicar, tocar ou apertar Enter; Esc fecha): mostra o que a pessoa
+  transmite, a prévia (só se você já assiste: sem assistir, nenhum vídeo chega) e **Assistir
+  transmissão**, que começa a assistir e amplia o bloco no palco. O cartão é um popover (Safari 17+).
 - **Palco:** um bloco 16:9 por participante (anel verde quando fala) e um por pessoa que transmite:
   a tela ocupa o bloco e a câmera fica por cima num canto, **arrastável** (a posição fica salva no
   navegador). Clicar num bloco amplia (os outros viram miniaturas no topo); clicar de novo volta para a grade.
@@ -264,7 +269,7 @@ Convenção: todo método assíncrono termina em `Async`.
 - **`features/voice`**: a chamada. `VoiceRoomStore` guarda o estado em signals e orquestra
   microfone, dispositivos, sinalização e transmissão (assistir sob demanda, qualidade, prévia); os
   componentes (`voice-room`, `stage`, `call-bar` com os menus, `stream-preview`, `stats-panel`,
-  `voice-join-card`, `activity-log`) só leem os signals e chamam o store.
+  `participant-list` com o `stream-card`, `voice-join-card`, `activity-log`) só leem os signals e chamam o store.
 - **`features/chat`**: `ChatStore` (histórico, ao vivo, digitando, não lidas) e `chat-panel`.
 
 ## Estrutura

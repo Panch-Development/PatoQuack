@@ -1,5 +1,5 @@
 import {
-  ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, signal,
+  ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, signal, untracked,
 } from '@angular/core';
 import { readBool, writePref } from '../../../core/media/preferences';
 import { errorMessage } from '../../../core/util/error-message';
@@ -107,6 +107,20 @@ export class VoiceRoom {
       if (this.chat.revealRequest() !== revealedAt) this.chatOpen.set(true);
     });
 
+    // "Assistir" no cartão da lista de participantes: amplia o bloco (e recolhe o chat).
+    const focusAtStart = this.store.focusRequest();
+    effect(() => {
+      const request = this.store.focusRequest();
+      if (!request || request === focusAtStart) return;
+      untracked(() => {
+        this.chatOpen.set(false);
+        this.focus.set(request.key);
+      });
+    });
+
+    // Quem está fora desta tela (o cartão de prévia) precisa saber o que está ampliado.
+    effect(() => this.store.setStageFocus(this.focus()));
+
     // A transmissão ampliada acabou: volta para a grade.
     effect(() => {
       const focus = this.focus();
@@ -114,6 +128,7 @@ export class VoiceRoom {
     });
 
     inject(DestroyRef).onDestroy(() => {
+      this.store.setStageFocus(null);
       clearInterval(timer);
       media.removeEventListener('change', onMedia);
       document.removeEventListener('fullscreenchange', onFullscreen);

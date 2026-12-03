@@ -7,6 +7,7 @@ import {
 } from '../../../shared/ui';
 import { ChatStore } from '../../chat/chat.store';
 import { VoiceRoomStore } from '../../voice/data/voice-room.store';
+import { ParticipantList } from '../../voice/participant-list/participant-list';
 import { ServerStore } from '../data/server.store';
 import { InviteDialog } from '../invite-dialog/invite-dialog';
 
@@ -40,7 +41,8 @@ type DialogState =
   selector: 'pq-server-page',
   imports: [
     ReactiveFormsModule, RouterLink, RouterLinkActive, RouterOutlet,
-    Avatar, Badge, Button, Card, ConfirmDialog, Dialog, Grid, GridItem, Icon, InviteDialog, Label, PromptDialog, TextInput,
+    Avatar, Badge, Button, Card, ConfirmDialog, Dialog, Grid, GridItem, Icon, InviteDialog, Label, ParticipantList,
+    PromptDialog, TextInput,
   ],
   // Fornecido no componente (e não na rota): o injetor de rota sobrevive à navegação e
   // reaproveitaria os dados de outra sessão. O canal (no router-outlet filho) enxerga este store.
