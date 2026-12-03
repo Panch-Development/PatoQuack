@@ -1,24 +1,29 @@
 <ng-template #tile let-key let-small="small">
-  @if (key === streamKey) {
-    <button type="button" class="tile stream-tile" [class.small]="small" [class.idle]="streamIdle()"
+  @if (stream(key); as s) {
+    <button type="button" class="tile stream-tile" [class.small]="small" [class.idle]="!s.watching"
             [attr.aria-pressed]="focused() === key" [attr.aria-label]="tileLabel(key)"
-            [title]="streamIdle() ? 'Assistir transmissão' : focused() === key ? 'Voltar para a grade' : 'Ampliar'"
-            (click)="tileClick.emit(key)">
-      <video class="stream-video" [pqMediaStream]="streamIdle() ? null : streamSource()" autoplay playsinline muted
-             (pqVideoQuality)="quality.emit($event)"></video>
-      @if (streamIdle()) {
-        <span class="tile-idle"><pq-icon name="screen" />Clique para assistir</span>
-      } @else if (!streamSource()) {
+            [title]="!s.watching ? 'Assistir transmissão' : focused() === key ? 'Voltar para a grade' : 'Ampliar'"
+            (click)="onTileClick(key)">
+      <video class="stream-video" [attr.data-key]="key" [pqMediaStream]="s.watching ? s.main : null" autoplay playsinline muted
+             (pqVideoQuality)="quality.emit({ key, label: $event })"></video>
+      @if (s.overlay && !small) {
+        <video class="cam-overlay" [pqMediaStream]="s.overlay" autoplay playsinline muted
+               [style.--ox]="overlayPos().x" [style.--oy]="overlayPos().y"
+               title="Câmera — arraste para mudar de lugar" (pointerdown)="startDrag($event)"></video>
+      }
+      @if (!s.watching) {
+        <span class="tile-idle"><pq-icon [name]="s.screen ? 'screen' : 'camera'" />Clique para assistir</span>
+      } @else if (!s.main) {
         <span class="tile-idle">Conectando vídeo…</span>
       }
       <span class="tile-live">AO VIVO</span>
-      <span class="tile-label"><span class="tile-name">{{ isLocalStreamer() ? 'Você está transmitindo' : streamer()?.name }}</span></span>
+      <span class="tile-label"><span class="tile-name">{{ s.local ? 'Você está transmitindo' : s.name }}</span></span>
     </button>
   } @else if (participant(key); as p) {
     <button type="button" class="tile person" [class.small]="small" [class.speaking]="p.speaking && !p.muted"
             [class.muted]="p.muted" [style.--tile-bg]="'hsl(' + hue(p.name) + ' 32% 24%)'"
             [attr.aria-pressed]="focused() === key" [attr.aria-label]="tileLabel(key)"
-            [title]="focused() === key ? 'Voltar para a grade' : 'Ampliar'" (click)="tileClick.emit(key)">
+            [title]="focused() === key ? 'Voltar para a grade' : 'Ampliar'" (click)="onTileClick(key)">
       <pq-avatar [name]="p.name" [size]="small ? 'md' : 'lg'" [highlighted]="p.speaking && !p.muted" />
       @if (connectionLabel(p); as conn) {
         <span class="tile-conn" [attr.data-state]="p.connection">{{ conn }}</span>
@@ -28,7 +33,7 @@
         @if (p.muted) {
           <pq-icon name="mic-off" class="tile-muted" />
         }
-        @if (streamerParticipantId() === p.id) {
+        @if (liveIds().has(p.id)) {
           <span class="tile-live-inline">AO VIVO</span>
         }
       </span>

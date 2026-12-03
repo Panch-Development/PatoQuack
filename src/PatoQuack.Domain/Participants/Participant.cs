@@ -38,7 +38,38 @@ public sealed class Participant
     /// <summary>Se o participante está com o microfone mutado.</summary>
     public bool Muted { get; private set; }
 
+    /// <summary>Se está transmitindo a câmera.</summary>
+    public bool Camera { get; private set; }
+
+    /// <summary>Se está transmitindo a tela.</summary>
+    public bool Screen { get; private set; }
+
     public DateTimeOffset JoinedAt { get; private set; }
 
+    /// <summary>Se transmite alguma coisa (câmera e/ou tela).</summary>
+    public bool Streaming => Camera || Screen;
+
     public void SetMuted(bool muted) => Muted = muted;
+
+    public bool IsStreaming(StreamKind kind) => kind == StreamKind.Camera ? Camera : Screen;
+
+    /// <summary>Liga ou desliga a transmissão de um tipo. Retorna se o estado mudou.</summary>
+    public bool SetStream(StreamKind kind, bool on)
+    {
+        if (IsStreaming(kind) == on)
+        {
+            return false;
+        }
+
+        if (kind == StreamKind.Camera)
+        {
+            Camera = on;
+        }
+        else
+        {
+            Screen = on;
+        }
+
+        return true;
+    }
 }

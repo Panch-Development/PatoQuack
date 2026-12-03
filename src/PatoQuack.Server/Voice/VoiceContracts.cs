@@ -11,10 +11,16 @@ public interface IVoiceClient
     Task UserLeft(string connectionId);
     Task UserMuted(string connectionId, bool muted);
 
-    Task StreamStarted(string connectionId, string name);
-    Task StreamStopped(string connectionId);
+    /// <summary>Alguém começou a transmitir <paramref name="kind"/> ("camera" ou "screen").</summary>
+    Task StreamStarted(string connectionId, string name, string kind);
 
-    /// <summary>Só para quem transmite: alguém começou (true) ou parou (false) de assistir.</summary>
+    /// <summary>Alguém parou de transmitir <paramref name="kind"/> ("camera" ou "screen").</summary>
+    Task StreamStopped(string connectionId, string kind);
+
+    /// <summary>
+    /// Só para quem transmite: alguém começou (true) ou parou (false) de assistir. Assistir vale
+    /// para tudo o que a pessoa transmite (câmera e tela vão juntas, como uma transmissão só).
+    /// </summary>
     Task ViewerChanged(string viewerConnectionId, bool watching);
 
     /// <summary>Mensagem nova no chat aberto (inclusive para quem enviou).</summary>
@@ -46,14 +52,11 @@ public sealed record ChatMessageDto(long Id, string AuthorName, string Text, Dat
 /// <summary>Página do histórico, em ordem cronológica. HasMore = há mensagens mais antigas.</summary>
 public sealed record ChatHistoryDto(IReadOnlyList<ChatMessageDto> Messages, bool HasMore);
 
-/// <summary>Participante como o cliente o vê.</summary>
-public sealed record ParticipantDto(string ConnectionId, string Name, bool Muted);
+/// <summary>Participante como o cliente o vê (com o que está transmitindo).</summary>
+public sealed record ParticipantDto(string ConnectionId, string Name, bool Muted, bool Camera = false, bool Screen = false);
 
-/// <summary>Quem está transmitindo vídeo no canal.</summary>
-public sealed record StreamerDto(string ConnectionId, string Name);
-
-/// <summary>Resposta do <c>JoinChannel</c>: quem já estava no canal e quem transmite (ou null).</summary>
-public sealed record JoinChannelResultDto(IReadOnlyList<ParticipantDto> Participants, StreamerDto? Streamer);
+/// <summary>Resposta do <c>JoinChannel</c>: quem já estava no canal (e o que cada um transmite).</summary>
+public sealed record JoinChannelResultDto(IReadOnlyList<ParticipantDto> Participants);
 
 /// <summary>Equivalente ao <c>RTCSessionDescriptionInit</c> do navegador.</summary>
 public sealed record SessionDescriptionDto(string Type, string Sdp);

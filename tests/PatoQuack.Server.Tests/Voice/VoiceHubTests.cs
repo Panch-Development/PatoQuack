@@ -175,114 +175,168 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
     }
 
     [Fact]
-    public async Task StartStream_notifies_channel_and_new_joiners_see_the_streamer()
+    public async Task StartStream_notifies_channel_and_new_joiners_see_what_each_one_streams()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
         await ana.JoinAsync(await ChannelAsync());
         await bia.JoinAsync(await ChannelAsync());
 
-        await ana.Connection.InvokeAsync("StartStream");
+        await ana.Connection.InvokeAsync("StartStream", "camera");
+        Assert.Equal([ana.Id, "Ana", "camera"], await bia.NextAsync("StreamStarted"));
+        Assert.Equal([ana.Id, "Ana", "camera"], await ana.NextAsync("StreamStarted"));
 
-        Assert.Equal([ana.Id, "Ana"], await bia.NextAsync("StreamStarted"));
-        Assert.Equal([ana.Id, "Ana"], await ana.NextAsync("StreamStarted"));
+        await ana.Connection.InvokeAsync("StartStream", "screen");
+        Assert.Equal([ana.Id, "Ana", "screen"], await bia.NextAsync("StreamStarted"));
+
+        // Repetir o que já está no ar não avisa de novo.
+        await ana.Connection.InvokeAsync("StartStream", "camera");
+        Assert.Equal([ana.Id, "Ana", "screen"], await ana.NextAsync("StreamStarted"));
+        Assert.False(ana.HasPending("StreamStarted"));
+        Assert.False(bia.HasPending("StreamStarted"));
 
         var caio = await ConnectAsync("Caio");
-        var joined = await caio.JoinWithStreamAsync(await ChannelAsync());
-        Assert.Equal(new StreamerDto(ana.Id, "Ana"), joined.Streamer);
+        var existing = await caio.JoinAsync(await ChannelAsync());
+        Assert.Equal(new ParticipantDto(ana.Id, "Ana", false, Camera: true, Screen: true), existing.Single(p => p.ConnectionId == ana.Id));
+        Assert.Equal(new ParticipantDto(bia.Id, "Bia", false), existing.Single(p => p.ConnectionId == bia.Id));
     }
 
     [Fact]
-    public async Task Only_one_stream_per_channel()
+    public async Task Several_people_can_stream_in_the_same_channel()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
+        var caio = await ConnectAsync("Caio");
         var other = await ConnectAsync("Outro");
         await ana.JoinAsync(await ChannelAsync());
         await bia.JoinAsync(await ChannelAsync());
+        await caio.JoinAsync(await ChannelAsync());
         await other.JoinAsync(await OtherChannelAsync());
 
-        await ana.Connection.InvokeAsync("StartStream");
-        var ex = await Assert.ThrowsAsync<HubException>(() => bia.Connection.InvokeAsync("StartStream"));
-        Assert.Contains("Ana já está transmitindo", ex.Message);
+        await ana.Connection.InvokeAsync("StartStream", "screen");
+        await bia.Connection.InvokeAsync("StartStream", "screen");
+        Assert.Equal([ana.Id, "Ana", "screen"], await caio.NextAsync("StreamStarted"));
+        Assert.Equal([bia.Id, "Bia", "screen"], await caio.NextAsync("StreamStarted"));
 
-        // Outro canal não é afetado.
-        await other.Connection.InvokeAsync("StartStream");
+        // Outro canal não recebe nada.
+        Assert.False(other.HasPending("StreamStarted"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("video")]
+    [InlineData("Camera")]
+    public async Task Invalid_stream_kind_is_rejected(string kind)
+    {
+        var ana = await ConnectAsync("Ana");
+        await ana.JoinAsync(await ChannelAsync());
+
+        var ex = await Assert.ThrowsAsync<HubException>(() => ana.Connection.InvokeAsync("StartStream", kind));
+        Assert.Contains("Tipo de transmissão inválido", ex.Message);
+        await Assert.ThrowsAsync<HubException>(() => ana.Connection.InvokeAsync("StopStream", kind));
     }
 
     [Fact]
     public async Task StartStream_without_channel_is_rejected()
     {
         var client = await ConnectAsync("Ana");
-        await Assert.ThrowsAsync<HubException>(() => client.Connection.InvokeAsync("StartStream"));
+        await Assert.ThrowsAsync<HubException>(() => client.Connection.InvokeAsync("StartStream", "camera"));
     }
 
     [Fact]
-    public async Task StopStream_notifies_channel_and_frees_the_slot()
+    public async Task StopStream_stops_only_that_kind_and_notifies_the_channel()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
         await ana.JoinAsync(await ChannelAsync());
         await bia.JoinAsync(await ChannelAsync());
 
-        await ana.Connection.InvokeAsync("StartStream");
-        Assert.Equal([ana.Id, "Ana"], await ana.NextAsync("StreamStarted"));
-        await ana.Connection.InvokeAsync("StopStream");
-        Assert.Equal([ana.Id], await bia.NextAsync("StreamStopped"));
+        await ana.Connection.InvokeAsync("StartStream", "camera");
+        await ana.Connection.InvokeAsync("StartStream", "screen");
+        await ana.Connection.InvokeAsync("StopStream", "camera");
+        Assert.Equal([ana.Id, "camera"], await bia.NextAsync("StreamStopped"));
 
-        await bia.Connection.InvokeAsync("StartStream");
-        Assert.Equal([bia.Id, "Bia"], await ana.NextAsync("StreamStarted"));
+        // Parar o que não está no ar não avisa ninguém.
+        await ana.Connection.InvokeAsync("StopStream", "camera");
+        await bia.Connection.InvokeAsync("StopStream", "screen");
+        Assert.Equal([ana.Id, "camera"], await ana.NextAsync("StreamStopped")); // o aviso do primeiro StopStream
+        Assert.False(bia.HasPending("StreamStopped"));
+        Assert.False(ana.HasPending("StreamStopped"));
 
-        // Parar sem estar transmitindo não avisa ninguém.
-        await ana.Connection.InvokeAsync("StopStream");
         var caio = await ConnectAsync("Caio");
-        Assert.Equal(bia.Id, (await caio.JoinWithStreamAsync(await ChannelAsync())).Streamer?.ConnectionId);
+        var seen = (await caio.JoinAsync(await ChannelAsync())).Single(p => p.ConnectionId == ana.Id);
+        Assert.False(seen.Camera);
+        Assert.True(seen.Screen);
     }
 
     [Fact]
-    public async Task Leaving_or_disconnecting_ends_the_stream()
+    public async Task Leaving_or_disconnecting_ends_every_stream()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
         await ana.JoinAsync(await ChannelAsync());
         await bia.JoinAsync(await ChannelAsync());
 
-        await ana.Connection.InvokeAsync("StartStream");
+        await ana.Connection.InvokeAsync("StartStream", "camera");
+        await ana.Connection.InvokeAsync("StartStream", "screen");
         await ana.Connection.InvokeAsync("LeaveChannel");
-        Assert.Equal([ana.Id], await bia.NextAsync("StreamStopped"));
+        Assert.Equal([ana.Id, "camera"], await bia.NextAsync("StreamStopped"));
+        Assert.Equal([ana.Id, "screen"], await bia.NextAsync("StreamStopped"));
+        Assert.Equal(ana.Id, (await bia.NextAsync("UserLeft"))[0]);
 
-        await bia.Connection.InvokeAsync("StartStream");
+        await bia.Connection.InvokeAsync("StartStream", "screen");
         var biaId = bia.Id;
         var caio = await ConnectAsync("Caio");
         await caio.JoinAsync(await ChannelAsync());
         await bia.Connection.StopAsync();
-        Assert.Equal([biaId], await caio.NextAsync("StreamStopped"));
+        Assert.Equal([biaId, "screen"], await caio.NextAsync("StreamStopped"));
 
         var dani = await ConnectAsync("Dani");
-        Assert.Null((await dani.JoinWithStreamAsync(await ChannelAsync())).Streamer);
+        Assert.DoesNotContain(await dani.JoinAsync(await ChannelAsync()), p => p.Camera || p.Screen);
     }
 
     [Fact]
-    public async Task Watching_is_announced_only_to_the_streamer()
+    public async Task Watching_is_announced_only_to_the_chosen_streamer()
     {
         var ana = await ConnectAsync("Ana");
         var bia = await ConnectAsync("Bia");
         var caio = await ConnectAsync("Caio");
+        var other = await ConnectAsync("Outro");
         await ana.JoinAsync(await ChannelAsync());
         await bia.JoinAsync(await ChannelAsync());
         await caio.JoinAsync(await ChannelAsync());
+        await other.JoinAsync(await OtherChannelAsync());
 
-        // Sem transmissão, assistir não avisa ninguém.
-        await bia.Connection.InvokeAsync("WatchStream", true);
+        // Ana ainda não transmite: assistir não avisa ninguém.
+        await bia.Connection.InvokeAsync("WatchStream", ana.Id, true);
 
-        await ana.Connection.InvokeAsync("StartStream");
-        await bia.Connection.InvokeAsync("WatchStream", true);
+        await ana.Connection.InvokeAsync("StartStream", "camera");
+        await caio.Connection.InvokeAsync("StartStream", "screen");
+        await bia.Connection.InvokeAsync("WatchStream", ana.Id, true);
         Assert.Equal([bia.Id, true], await ana.NextAsync("ViewerChanged"));
-        await bia.Connection.InvokeAsync("WatchStream", false);
+        await bia.Connection.InvokeAsync("WatchStream", ana.Id, false);
         Assert.Equal([bia.Id, false], await ana.NextAsync("ViewerChanged"));
+        await bia.Connection.InvokeAsync("WatchStream", caio.Id, true);
+        Assert.Equal([bia.Id, true], await caio.NextAsync("ViewerChanged"));
 
+        // Assistir a si mesmo, alguém de outro canal ou um id qualquer não avisa ninguém.
+        await ana.Connection.InvokeAsync("WatchStream", ana.Id, true);
+        await other.Connection.InvokeAsync("StartStream", "screen");
+        await bia.Connection.InvokeAsync("WatchStream", other.Id, true);
+        await bia.Connection.InvokeAsync("WatchStream", "nao-existe", true);
+        await bia.Connection.InvokeAsync("WatchStream", "", true);
+
+        Assert.False(ana.HasPending("ViewerChanged"));
         Assert.False(caio.HasPending("ViewerChanged"));
+        Assert.False(other.HasPending("ViewerChanged"));
         Assert.False(bia.HasPending("ViewerChanged"));
+    }
+
+    [Fact]
+    public async Task Watching_requires_being_in_a_channel()
+    {
+        var ana = await ConnectAsync("Ana");
+        await Assert.ThrowsAsync<HubException>(() => ana.Connection.InvokeAsync("WatchStream", "x", true));
     }
 
     [Fact]
@@ -546,8 +600,8 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
             Listen("UserJoined", typeof(string), typeof(string));
             Listen("UserLeft", typeof(string));
             Listen("UserMuted", typeof(string), typeof(bool));
-            Listen("StreamStarted", typeof(string), typeof(string));
-            Listen("StreamStopped", typeof(string));
+            Listen("StreamStarted", typeof(string), typeof(string), typeof(string));
+            Listen("StreamStopped", typeof(string), typeof(string));
             Listen("ChannelDeleted", typeof(string));
             Listen("Kicked", typeof(string));
             Listen("ViewerChanged", typeof(string), typeof(bool));
@@ -562,10 +616,7 @@ public sealed class VoiceHubTests(PostgresFixture db) : IAsyncDisposable
         public string Id => Connection.ConnectionId!;
 
         public async Task<IReadOnlyList<ParticipantDto>> JoinAsync(string channelId) =>
-            (await JoinWithStreamAsync(channelId)).Participants;
-
-        public Task<JoinChannelResultDto> JoinWithStreamAsync(string channelId) =>
-            Connection.InvokeAsync<JoinChannelResultDto>("JoinChannel", channelId);
+            (await Connection.InvokeAsync<JoinChannelResultDto>("JoinChannel", channelId)).Participants;
 
         public Task OpenChatAsync(string channelId) => Connection.InvokeAsync("OpenChat", channelId);
 

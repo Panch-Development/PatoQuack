@@ -15,13 +15,13 @@ public enum JoinStatus
 
 /// <param name="Status">Resultado.</param>
 /// <param name="Self">Quem entrou (null se não entrou).</param>
-/// <param name="ExistingParticipants">Quem já estava no canal, sem incluir quem entrou.</param>
-/// <param name="Streamer">Quem transmite vídeo no canal no momento da entrada, ou null.</param>
+/// <param name="ExistingParticipants">
+/// Quem já estava no canal, sem incluir quem entrou (com o que cada um transmite).
+/// </param>
 public sealed record JoinResult(
     JoinStatus Status,
     Participant? Self,
-    IReadOnlyList<Participant> ExistingParticipants,
-    Participant? Streamer = null)
+    IReadOnlyList<Participant> ExistingParticipants)
 {
     public static JoinResult NotFound { get; } = new(JoinStatus.ChannelNotFound, null, []);
     public static JoinResult NotAllowed { get; } = new(JoinStatus.NotAllowed, null, []);
@@ -30,20 +30,27 @@ public sealed record JoinResult(
 }
 
 /// <param name="Participant">Quem saiu.</param>
-/// <param name="WasStreaming">Se a pessoa estava transmitindo (a transmissão foi encerrada).</param>
-public sealed record LeaveResult(Participant Participant, bool WasStreaming);
-
-public enum StreamStartStatus
+/// <param name="StoppedStreams">O que a pessoa transmitia (encerrado junto com a saída).</param>
+public sealed record LeaveResult(Participant Participant, IReadOnlyList<StreamKind> StoppedStreams)
 {
-    Started,
+    public bool WasStreaming => StoppedStreams.Count > 0;
+}
+
+public enum StreamChangeStatus
+{
+    /// <summary>A transmissão daquele tipo foi ligada ou desligada.</summary>
+    Changed,
+    /// <summary>Já estava no estado pedido (nada a avisar).</summary>
+    Unchanged,
     NotInChannel,
-    AlreadyStreaming,
 }
 
 /// <param name="Status">Resultado.</param>
-/// <param name="Self">Quem pediu para transmitir (null se não estiver em canal).</param>
-/// <param name="CurrentStreamer">Quem já transmite, quando o status é <see cref="StreamStartStatus.AlreadyStreaming"/>.</param>
-public sealed record StreamStartResult(StreamStartStatus Status, Participant? Self, Participant? CurrentStreamer = null);
+/// <param name="Self">Quem pediu (já com o estado novo), ou null se não estiver em canal.</param>
+public sealed record StreamChangeResult(StreamChangeStatus Status, Participant? Self)
+{
+    public static StreamChangeResult NotInChannel { get; } = new(StreamChangeStatus.NotInChannel, null);
+}
 
 /// <summary>Canal travado junto com o participante que está nele.</summary>
 internal readonly record struct LockedPresence(Participant Self, VoiceChannel Channel);

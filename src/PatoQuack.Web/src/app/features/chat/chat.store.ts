@@ -3,7 +3,7 @@ import { readBool, writePref } from '../../core/media/preferences';
 import { ChatMessageDto } from '../../core/signaling/voice.models';
 import { VoiceSignalingService } from '../../core/signaling/voice-signaling.service';
 import { errorMessage } from '../../core/util/error-message';
-import { VoiceRoomStore } from '../voice/data/voice-room.store';
+import { STREAM_LABELS, VoiceRoomStore } from '../voice/data/voice-room.store';
 import { ChannelRef } from '../voice/data/voice-room.models';
 
 export const MAX_CHAT_LENGTH = 2000;
@@ -93,8 +93,8 @@ export class ChatStore {
       switch (event.type) {
         case 'joined': this.system(`${event.name} entrou no canal`); break;
         case 'left': this.system(`${event.name} saiu do canal`); this.clearTyping(event.id); break;
-        case 'stream-started': if (!event.self) this.system(`${event.name} começou a transmitir`); break;
-        case 'stream-stopped': if (!event.self) this.system(`${event.name} parou de transmitir`); break;
+        case 'stream-started': if (!event.self) this.system(`${event.name} começou a transmitir ${STREAM_LABELS[event.kind]}`); break;
+        case 'stream-stopped': if (!event.self) this.system(`${event.name} parou de transmitir ${STREAM_LABELS[event.kind]}`); break;
       }
     });
     inject(DestroyRef).onDestroy(() => subscription.unsubscribe());

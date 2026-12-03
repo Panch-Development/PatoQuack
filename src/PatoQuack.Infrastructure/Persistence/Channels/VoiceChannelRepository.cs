@@ -56,11 +56,6 @@ internal sealed class VoiceChannelRepository(PatoQuackDbContext db) : IVoiceChan
         return LockAsync(SelectByParticipantForUpdateSql, connectionId, cancellationToken);
     }
 
-    public Task ClearAllStreamersAsync(CancellationToken cancellationToken = default) =>
-        db.VoiceChannels
-            .Where(c => c.StreamerConnectionId != null)
-            .ExecuteUpdateAsync(s => s.SetProperty(c => c.StreamerConnectionId, (string?)null), cancellationToken);
-
     private async Task<VoiceChannel?> LockAsync(string sql, object parameter, CancellationToken cancellationToken)
     {
         // ToListAsync (e não SingleOrDefaultAsync) para o EF não embrulhar o FOR UPDATE numa subquery.

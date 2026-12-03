@@ -3,8 +3,8 @@ using PatoQuack.Domain.Common;
 namespace PatoQuack.Domain.Channels;
 
 /// <summary>
-/// Canal de voz de um servidor. É permanente (sobrevive a quem entra e sai); guarda quem está
-/// transmitindo vídeo (no máximo uma pessoa por canal).
+/// Canal de voz de um servidor. É permanente (sobrevive a quem entra e sai). Quem transmite o quê
+/// fica em cada participante (<see cref="Participants.Participant"/>).
 /// </summary>
 public sealed class VoiceChannel
 {
@@ -28,27 +28,7 @@ public sealed class VoiceChannel
 
     public string Name { get; private set; }
 
-    /// <summary>Conexão que transmite vídeo no canal, ou null.</summary>
-    public string? StreamerConnectionId { get; private set; }
-
     public DateTimeOffset CreatedAt { get; private set; }
-
-    public bool HasStreamer => StreamerConnectionId is not null;
-
-    public bool IsStreamer(string connectionId) => StreamerConnectionId == connectionId;
-
-    public void StartStream(string connectionId)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(connectionId);
-        if (HasStreamer)
-        {
-            throw new InvalidOperationException($"O canal '{Name}' já tem alguém transmitindo.");
-        }
-
-        StreamerConnectionId = connectionId;
-    }
-
-    public void StopStream() => StreamerConnectionId = null;
 
     public void Rename(string name) =>
         Name = DisplayName.Normalize(name) ?? throw new ArgumentException("Nome de canal inválido.", nameof(name));

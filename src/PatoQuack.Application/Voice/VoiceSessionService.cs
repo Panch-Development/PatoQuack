@@ -57,11 +57,7 @@ public sealed class VoiceSessionService(
         await participants.AddAsync(self, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-
-        var streamer = channel.StreamerConnectionId is { } streamerId
-            ? existing.FirstOrDefault(p => p.ConnectionId == streamerId)
-            : null;
-        return new JoinResult(JoinStatus.Joined, self, existing, streamer);
+        return new JoinResult(JoinStatus.Joined, self, existing);
     }
 
     public async Task<LeaveResult?> LeaveAsync(string connectionId, CancellationToken cancellationToken = default)
@@ -72,34 +68,17 @@ public sealed class VoiceSessionService(
             return null;
         }
 
-        var wasStreaming = locked.Channel.IsStreamer(connectionId);
-        if (wasStreaming)
-        {
-            locked.Channel.StopStream();
-        }
+        // As transmissões somem junto com a presença; o resultado diz quais eram, para avisar.
+        StreamKind[] stopped = [.. Enum.GetValues<StreamKind>().Where(locked.Self.IsStreaming)];
 
         participants.Remove(locked.Self);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new LeaveResult(locked.Self, wasStreaming);
+        return new LeaveResult(locked.Self, stopped);
     }
 
     public Task<Participant?> GetParticipantAsync(string connectionId, CancellationToken cancellationToken = default) =>
         participants.GetByConnectionIdAsync(connectionId, cancellationToken);
-
-    public async Task<Participant?> GetChannelStreamerAsync(string connectionId, CancellationToken cancellationToken = default)
-    {
-        var self = await participants.GetByConnectionIdAsync(connectionId, cancellationToken);
-        if (self is null)
-        {
-            return null;
-        }
-
-        var channel = await channels.GetByIdAsync(self.ChannelId, cancellationToken);
-        return channel?.StreamerConnectionId is { } streamerId
-            ? await participants.GetByConnectionIdAsync(streamerId, cancellationToken)
-            : null;
-    }
 
     public async Task<Participant?> SetMutedAsync(string connectionId, bool muted, CancellationToken cancellationToken = default)
     {
@@ -115,47 +94,27 @@ public sealed class VoiceSessionService(
         return locked.Self;
     }
 
-    public async Task<StreamStartResult> StartStreamAsync(string connectionId, CancellationToken cancellationToken = default)
+    public async Task<StreamChangeResult> SetStreamAsync(string connectionId, StreamKind kind, bool on, CancellationToken cancellationToken = default)
     {
         await using var transaction = await unitOfWork.BeginTransactionAsync(cancellationToken);
-        if (await LockPresenceAsync(connectionId, cancellationToken) is not var (self, channel))
+        if (await LockPresenceAsync(connectionId, cancellationToken) is not { } locked)
         {
-            return new StreamStartResult(StreamStartStatus.NotInChannel, null);
+            return StreamChangeResult.NotInChannel;
         }
 
-        if (channel.StreamerConnectionId is { } currentId)
+        if (!locked.Self.SetStream(kind, on))
         {
-            var current = currentId == connectionId
-                ? self
-                : await participants.GetByConnectionIdAsync(currentId, cancellationToken);
-            return new StreamStartResult(StreamStartStatus.AlreadyStreaming, self, current);
+            return new StreamChangeResult(StreamChangeStatus.Unchanged, locked.Self);
         }
 
-        channel.StartStream(connectionId);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new StreamStartResult(StreamStartStatus.Started, self);
-    }
-
-    public async Task<Participant?> StopStreamAsync(string connectionId, CancellationToken cancellationToken = default)
-    {
-        await using var transaction = await unitOfWork.BeginTransactionAsync(cancellationToken);
-        if (await LockPresenceAsync(connectionId, cancellationToken) is not var (self, channel)
-            || !channel.IsStreamer(connectionId))
-        {
-            return null;
-        }
-
-        channel.StopStream();
-        await unitOfWork.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return self;
+        return new StreamChangeResult(StreamChangeStatus.Changed, locked.Self);
     }
 
     public async Task ResetPresenceAsync(CancellationToken cancellationToken = default)
     {
         await participants.DeleteAllAsync(cancellationToken);
-        await channels.ClearAllStreamersAsync(cancellationToken);
     }
 
     private async Task<bool> CanConnectAsync(Guid serverId, Guid userId, CancellationToken cancellationToken)

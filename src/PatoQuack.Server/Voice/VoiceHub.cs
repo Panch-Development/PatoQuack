@@ -16,12 +16,13 @@ namespace PatoQuack.Server.Voice;
 ///   2. Quem ENTROU manda uma offer para cada um da lista. Quem já estava só responde.
 ///   3. ICE candidates são trocados nos dois sentidos até a conexão fechar.
 ///
-/// Transmissão de vídeo: no máximo uma pessoa por canal (StartStream/StopStream). O vídeo vai
-/// pelas mesmas peer connections (transceiver de vídeo criado vazio); o hub só guarda e avisa
-/// quem está transmitindo.
+/// Transmissão de vídeo: qualquer pessoa pode transmitir câmera e/ou tela ao mesmo tempo, e várias
+/// pessoas podem transmitir no mesmo canal (StartStream/StopStream com o tipo). O vídeo vai pelas
+/// mesmas peer connections (dois transceivers de vídeo criados vazios: câmera e tela); o hub só
+/// guarda e avisa quem transmite o quê.
 ///
-/// Assistir sob demanda: quem quer ver chama WatchStream; o hub avisa só quem transmite
-/// (ViewerChanged), que envia (e codifica) vídeo apenas para quem está assistindo.
+/// Assistir sob demanda: quem quer ver chama WatchStream(quem, assistindo); o hub avisa só essa
+/// pessoa (ViewerChanged), que envia (e codifica) câmera e tela apenas para quem está assistindo.
 ///
 /// Chat de texto: separado da chamada. OpenChat escolhe qual canal a conexão lê (grupo
 /// chat:{canal}, que reúne quem está na chamada e quem só abriu o chat); dá para ler o chat de um
@@ -86,27 +87,30 @@ public sealed class VoiceHub(
             Context.ConnectionId, self.Name, id, result.ExistingParticipants.Count + 1);
 
         var participants = result.ExistingParticipants
-            .Select(p => new ParticipantDto(p.ConnectionId, p.Name, p.Muted))
+            .Select(p => new ParticipantDto(p.ConnectionId, p.Name, p.Muted, p.Camera, p.Screen))
             .ToList();
-        var streamer = result.Streamer is { } s ? new StreamerDto(s.ConnectionId, s.Name) : null;
-        return new JoinChannelResultDto(participants, streamer);
+        return new JoinChannelResultDto(participants);
     }
 
     public Task LeaveChannel() => LeaveCurrentChannelAsync();
 
     /// <summary>
-    /// Avisa quem transmite no seu canal que você começou ou parou de assistir. Sem transmissão (pode
-    /// ter acabado no caminho) ou sendo você quem transmite, não faz nada.
+    /// Avisa <paramref name="streamerConnectionId"/> (do seu canal) que você começou ou parou de
+    /// assistir. Se a pessoa não transmite mais nada (pode ter acabado no caminho), saiu do canal ou
+    /// é você, não faz nada.
     /// </summary>
-    public async Task WatchStream(bool watching)
+    public async Task WatchStream(string streamerConnectionId, bool watching)
     {
-        if (await voice.GetParticipantAsync(Context.ConnectionId, Context.ConnectionAborted) is null)
+        var self = await voice.GetParticipantAsync(Context.ConnectionId, Context.ConnectionAborted)
+                   ?? throw new HubException("Você não está em nenhum canal.");
+
+        if (string.IsNullOrEmpty(streamerConnectionId) || streamerConnectionId == Context.ConnectionId)
         {
-            throw new HubException("Você não está em nenhum canal.");
+            return;
         }
 
-        var streamer = await voice.GetChannelStreamerAsync(Context.ConnectionId, Context.ConnectionAborted);
-        if (streamer is null || streamer.ConnectionId == Context.ConnectionId)
+        var streamer = await voice.GetParticipantAsync(streamerConnectionId, Context.ConnectionAborted);
+        if (streamer is null || streamer.ChannelId != self.ChannelId || !streamer.Streaming)
         {
             return;
         }
@@ -221,38 +225,43 @@ public sealed class VoiceHub(
         await Clients.OthersInGroup(GroupName(self.ChannelId)).UserMuted(Context.ConnectionId, muted);
     }
 
-    public async Task StartStream()
+    /// <summary>Começa a transmitir "camera" ou "screen" (os dois podem ficar ligados juntos).</summary>
+    public async Task StartStream(string kind)
     {
-        var result = await voice.StartStreamAsync(Context.ConnectionId, Context.ConnectionAborted);
-        switch (result.Status)
+        var streamKind = VoiceInput.ParseStreamKind(kind);
+        var result = await voice.SetStreamAsync(Context.ConnectionId, streamKind, true, Context.ConnectionAborted);
+        if (result.Status == StreamChangeStatus.NotInChannel)
         {
-            case StreamStartStatus.NotInChannel:
-                throw new HubException("Você não está em nenhum canal.");
-            case StreamStartStatus.AlreadyStreaming:
-                throw new HubException(result.CurrentStreamer?.ConnectionId == Context.ConnectionId
-                    ? "Você já está transmitindo."
-                    : $"{result.CurrentStreamer?.Name ?? "Outra pessoa"} já está transmitindo neste canal.");
+            throw new HubException("Você não está em nenhum canal.");
+        }
+
+        if (result.Status == StreamChangeStatus.Unchanged)
+        {
+            return; // já estava transmitindo isso
         }
 
         var self = result.Self!;
-        await Clients.Group(GroupName(self.ChannelId)).StreamStarted(Context.ConnectionId, self.Name);
+        await Clients.Group(GroupName(self.ChannelId)).StreamStarted(Context.ConnectionId, self.Name, VoiceInput.StreamKindName(streamKind));
 
-        logger.LogInformation("{ConnectionId} ({Name}) começou a transmitir no canal {ChannelId}",
-            Context.ConnectionId, self.Name, self.ChannelId);
+        logger.LogInformation("{ConnectionId} ({Name}) começou a transmitir {Kind} no canal {ChannelId}",
+            Context.ConnectionId, self.Name, VoiceInput.StreamKindName(streamKind), self.ChannelId);
     }
 
-    public async Task StopStream()
+    /// <summary>Para de transmitir "camera" ou "screen". Sem estar transmitindo isso, não faz nada.</summary>
+    public async Task StopStream(string kind)
     {
-        var stopped = await voice.StopStreamAsync(Context.ConnectionId, Context.ConnectionAborted);
-        if (stopped is null)
+        var streamKind = VoiceInput.ParseStreamKind(kind);
+        var result = await voice.SetStreamAsync(Context.ConnectionId, streamKind, false, Context.ConnectionAborted);
+        if (result.Status != StreamChangeStatus.Changed)
         {
             return;
         }
 
-        await Clients.Group(GroupName(stopped.ChannelId)).StreamStopped(Context.ConnectionId);
+        var self = result.Self!;
+        await Clients.Group(GroupName(self.ChannelId)).StreamStopped(Context.ConnectionId, VoiceInput.StreamKindName(streamKind));
 
-        logger.LogInformation("{ConnectionId} ({Name}) parou de transmitir no canal {ChannelId}",
-            Context.ConnectionId, stopped.Name, stopped.ChannelId);
+        logger.LogInformation("{ConnectionId} ({Name}) parou de transmitir {Kind} no canal {ChannelId}",
+            Context.ConnectionId, self.Name, VoiceInput.StreamKindName(streamKind), self.ChannelId);
     }
 
     private Task LeaveCurrentChannelAsync() => presence.LeaveAsync(Context.ConnectionId);

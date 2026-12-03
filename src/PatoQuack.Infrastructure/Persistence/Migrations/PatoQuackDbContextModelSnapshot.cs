@@ -42,11 +42,6 @@ namespace PatoQuack.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("server_id");
 
-                    b.Property<string>("StreamerConnectionId")
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)")
-                        .HasColumnName("streamer_connection_id");
-
                     b.HasKey("Id");
 
                     b.HasIndex("ServerId", "Name")
@@ -105,6 +100,10 @@ namespace PatoQuack.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(128)")
                         .HasColumnName("connection_id");
 
+                    b.Property<bool>("Camera")
+                        .HasColumnType("boolean")
+                        .HasColumnName("camera");
+
                     b.Property<Guid>("ChannelId")
                         .HasColumnType("uuid")
                         .HasColumnName("channel_id");
@@ -122,6 +121,10 @@ namespace PatoQuack.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)")
                         .HasColumnName("name");
+
+                    b.Property<bool>("Screen")
+                        .HasColumnType("boolean")
+                        .HasColumnName("screen");
 
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid")

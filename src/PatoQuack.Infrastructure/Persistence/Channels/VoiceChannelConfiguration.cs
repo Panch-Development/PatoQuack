@@ -2,7 +2,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using PatoQuack.Domain.Channels;
 using PatoQuack.Domain.Common;
-using PatoQuack.Domain.Participants;
 using PatoQuack.Domain.Servers;
 
 namespace PatoQuack.Infrastructure.Persistence.Channels;
@@ -16,7 +15,6 @@ internal sealed class VoiceChannelConfiguration : IEntityTypeConfiguration<Voice
         public const string Id = "id";
         public const string ServerId = "server_id";
         public const string Name = "name";
-        public const string StreamerConnectionId = "streamer_connection_id";
         public const string CreatedAt = "created_at";
     }
 
@@ -39,15 +37,9 @@ internal sealed class VoiceChannelConfiguration : IEntityTypeConfiguration<Voice
             .HasMaxLength(DisplayName.MaxLength)
             .IsRequired();
 
-        builder.Property(c => c.StreamerConnectionId)
-            .HasColumnName(Columns.StreamerConnectionId)
-            .HasMaxLength(Participant.MaxConnectionIdLength);
-
         builder.Property(c => c.CreatedAt)
             .HasColumnName(Columns.CreatedAt)
             .IsRequired();
-
-        builder.Ignore(c => c.HasStreamer);
 
         // Nome único por servidor (o serviço também compara sem diferenciar maiúsculas).
         builder.HasIndex(c => new { c.ServerId, c.Name }).IsUnique();

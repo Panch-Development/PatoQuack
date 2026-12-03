@@ -37,15 +37,12 @@ import { VoiceRoomStore } from '../data/voice-room.store';
         <pq-select label="Upload máximo (dividido entre quem assistir)" [options]="budgets" [value]="voice.uploadBudget()"
                    (valueChange)="voice.setUploadBudgetAsync($event)" />
         <pq-label tone="muted" size="sm">{{ estimate() }}</pq-label>
-        @if (voice.streamBlockedBy(); as blocked) {
-          <pq-label tone="warning" size="sm" role="alert">{{ blocked.name }} começou a transmitir. Só uma transmissão por vez no canal.</pq-label>
-        }
         <pq-switch [label]="req.kind === 'camera' ? 'Sempre ver prévia do vídeo' : 'Sempre ver prévia da tela'"
                    [checked]="voice.alwaysPreview()[req.kind]" (checkedChange)="voice.setAlwaysPreview(req.kind, $event)" />
       }
       <div pqDialogActions>
         <button pqButton type="button" (click)="voice.cancelPreview()">Cancelar</button>
-        <button pqButton type="button" variant="primary" [disabled]="!!voice.streamBlockedBy()" (click)="confirm()">
+        <button pqButton type="button" variant="primary" (click)="confirm()">
           {{ request()?.kind === 'camera' ? 'Ativar câmera' : 'Transmitir tela' }}
         </button>
       </div>

@@ -8,8 +8,9 @@ import { Avatar, Icon } from '../../../shared/ui';
 import { ChatPanel } from '../../chat/chat-panel/chat-panel';
 import { ChatStore } from '../../chat/chat.store';
 import { CallBar, StageOptions } from '../call-bar/call-bar';
+import { StreamView } from '../data/voice-room.models';
 import { LOCAL_ID, VoiceRoomStore } from '../data/voice-room.store';
-import { STREAM_KEY, Stage } from '../stage/stage';
+import { Stage, StreamQuality } from '../stage/stage';
 import { StatsPanel } from '../stats-panel/stats-panel';
 import { StreamPreviewDialog } from '../stream-preview/stream-preview-dialog';
 
@@ -34,7 +35,8 @@ export class VoiceRoom {
   protected readonly chatOpen = signal(false);
   protected readonly showNonVideo = signal(readBool('pq.showNonVideo', true));
   protected readonly statsOpen = signal(false);
-  protected readonly qualityLabel = signal('');
+  /** Rótulo de resolução/FPS medido em cada bloco de transmissão (por chave do bloco). */
+  private readonly qualityLabels = signal<ReadonlyMap<string, string>>(new Map());
   protected readonly fullscreen = signal(false);
   protected readonly narrow = signal(false);
   protected readonly now = signal(Date.now());
@@ -50,13 +52,28 @@ export class VoiceRoom {
 
   protected readonly remoteAudio = computed(() => this.store.participants().filter((p) => p.audio));
 
+  /**
+   * A transmissão de que o cabeçalho fala (título, qualidade, janela flutuante): a ampliada; senão a
+   * nossa; senão a primeira que estamos assistindo; senão a primeira do canal.
+   */
+  protected readonly current = computed<StreamView | null>(() => {
+    const views = this.store.streamViews();
+    return views.find((v) => v.key === this.focus())
+      ?? views.find((v) => v.local)
+      ?? views.find((v) => v.watching)
+      ?? views[0] ?? null;
+  });
+
   protected readonly streamTitle = computed(() => {
-    const streamer = this.store.streamer();
-    if (!streamer) return null;
-    const kind = this.store.localVideoKind();
-    return this.store.isLocalStreamer() && kind
-      ? kind === 'camera' ? 'Sua câmera' : 'Sua tela'
-      : `Transmissão de ${streamer.name}`;
+    const view = this.current();
+    if (!view) return null;
+    if (!view.local) return `Transmissão de ${view.name}`;
+    return view.camera && view.screen ? 'Sua tela e câmera' : view.camera ? 'Sua câmera' : 'Sua tela';
+  });
+
+  protected readonly qualityLabel = computed(() => {
+    const view = this.current();
+    return view?.watching ? this.qualityLabels().get(view.key) ?? '' : '';
   });
 
   protected readonly viewersText = computed(() => {
@@ -90,9 +107,10 @@ export class VoiceRoom {
       if (this.chat.revealRequest() !== revealedAt) this.chatOpen.set(true);
     });
 
-    // A transmissão acabou: volta para a grade.
+    // A transmissão ampliada acabou: volta para a grade.
     effect(() => {
-      if (!this.store.streamer() && this.focus() === STREAM_KEY) this.focus.set(null);
+      const focus = this.focus();
+      if (focus?.startsWith('stream:') && !this.store.streamViews().some((v) => v.key === focus)) this.focus.set(null);
     });
 
     inject(DestroyRef).onDestroy(() => {
@@ -108,10 +126,11 @@ export class VoiceRoom {
    * com o chat aberto, amplia o bloco e recolhe o chat; senão alterna ampliado/grade.
    */
   protected onTileClick(key: string): void {
-    if (key === STREAM_KEY && !this.store.isLocalStreamer() && !this.store.watching()) {
-      void this.store.setWatchingAsync(true);
+    const view = this.store.streamViews().find((v) => v.key === key);
+    if (view && !view.watching) {
+      void this.store.setWatchingAsync(view.id, true);
       this.chatOpen.set(false);
-      this.focus.set(STREAM_KEY);
+      this.focus.set(key);
       return;
     }
     if (this.chatOpen()) {
@@ -130,9 +149,9 @@ export class VoiceRoom {
     if (change.stats !== undefined) this.statsOpen.set(change.stats);
     if (change.grid !== undefined) {
       this.chatOpen.set(false);
-      // Sem grade = um bloco em destaque: a transmissão, se houver; senão outra pessoa.
+      // Sem grade = um bloco em destaque: uma transmissão, se houver; senão outra pessoa.
       const others = this.store.participants().filter((p) => p.id !== LOCAL_ID);
-      this.focus.set(change.grid ? null : this.store.streamer() ? STREAM_KEY : others[0]?.id ?? LOCAL_ID);
+      this.focus.set(change.grid ? null : this.current()?.key ?? others[0]?.id ?? LOCAL_ID);
     }
   }
 
@@ -140,10 +159,16 @@ export class VoiceRoom {
     this.chatOpen.update((open) => !open);
   }
 
-  protected async stopWatchingAsync(): Promise<void> {
-    if (document.pictureInPictureElement) await document.exitPictureInPicture().catch(() => {});
-    if (this.focus() === STREAM_KEY) this.focus.set(null);
-    await this.store.setWatchingAsync(false);
+  protected onQuality(quality: StreamQuality): void {
+    if (this.qualityLabels().get(quality.key) === quality.label) return;
+    this.qualityLabels.update((map) => new Map(map).set(quality.key, quality.label));
+  }
+
+  protected async stopWatchingAsync(view: StreamView): Promise<void> {
+    const pip = document.pictureInPictureElement as HTMLVideoElement | null;
+    if (pip?.dataset['key'] === view.key) await document.exitPictureInPicture().catch(() => {});
+    if (this.focus() === view.key) this.focus.set(null);
+    await this.store.setWatchingAsync(view.id, false);
   }
 
   protected async togglePipAsync(): Promise<void> {
@@ -152,7 +177,8 @@ export class VoiceRoom {
         await document.exitPictureInPicture();
         return;
       }
-      const video = this.host.querySelector<HTMLVideoElement>('video.stream-video');
+      const key = this.current()?.key;
+      const video = key ? this.host.querySelector<HTMLVideoElement>(`video.stream-video[data-key="${CSS.escape(key)}"]`) : null;
       if (video?.srcObject) await video.requestPictureInPicture();
     } catch (error) {
       this.store.setStatus(`Não foi possível abrir a janela flutuante: ${errorMessage(error)}`, 'warn');

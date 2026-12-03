@@ -15,8 +15,8 @@
     </div>
 
     <div class="split">
-      <button type="button" class="bar-btn" [class.on]="voice.localVideoKind() === 'camera'"
-              [attr.aria-pressed]="voice.localVideoKind() === 'camera'" [disabled]="streamDisabled('camera')"
+      <button type="button" class="bar-btn" [class.on]="voice.localKinds().camera"
+              [attr.aria-pressed]="voice.localKinds().camera" [disabled]="streamDisabled('camera')"
               [attr.aria-label]="streamTitle('camera')" [title]="streamTitle('camera')" (click)="voice.toggleStreamAsync('camera')">
         <pq-icon name="camera" />
       </button>
@@ -32,8 +32,8 @@
 
   <div class="group">
     <div class="split">
-      <button type="button" class="bar-btn" [class.on]="voice.localVideoKind() === 'screen'"
-              [attr.aria-pressed]="voice.localVideoKind() === 'screen'" [disabled]="streamDisabled('screen')"
+      <button type="button" class="bar-btn" [class.on]="voice.localKinds().screen"
+              [attr.aria-pressed]="voice.localKinds().screen" [disabled]="streamDisabled('screen')"
               [attr.aria-label]="streamTitle('screen')" [title]="streamTitle('screen')" (click)="voice.toggleStreamAsync('screen')">
         <pq-icon name="screen" />
       </button>

@@ -3,6 +3,7 @@ import { Router } from '@angular/router';
 import * as signalR from '@microsoft/signalr';
 import { AuthStore } from '../auth/auth.store';
 import { VOICE_CONFIG } from '../config/voice.config';
+import { StreamKind } from '../media/quality';
 import {
   ChatClientHandlers, ChatHistoryDto, ChatMessageDto, JoinChannelResultDto, SessionDescriptionDto, SignalingChannel,
   VoiceClientHandlers,
@@ -146,10 +147,12 @@ export class VoiceSignalingService implements SignalingChannel {
 
   leaveChannelAsync(): Promise<void> { return this.connection.invoke('LeaveChannel'); }
   setMutedAsync(muted: boolean): Promise<void> { return this.connection.invoke('SetMuted', muted); }
-  startStreamAsync(): Promise<void> { return this.connection.invoke('StartStream'); }
-  stopStreamAsync(): Promise<void> { return this.connection.invoke('StopStream'); }
-  /** Avisa quem transmite que começamos (true) ou paramos (false) de assistir. */
-  watchStreamAsync(watching: boolean): Promise<void> { return this.connection.invoke('WatchStream', watching); }
+  startStreamAsync(kind: StreamKind): Promise<void> { return this.connection.invoke('StartStream', kind); }
+  stopStreamAsync(kind: StreamKind): Promise<void> { return this.connection.invoke('StopStream', kind); }
+  /** Avisa `streamerId` que começamos (true) ou paramos (false) de assistir (câmera e tela juntas). */
+  watchStreamAsync(streamerId: string, watching: boolean): Promise<void> {
+    return this.connection.invoke('WatchStream', streamerId, watching);
+  }
 
   /** Passa a ler o chat do canal (deixando o anterior). Não precisa estar na chamada. */
   openChatAsync(channelId: string): Promise<void> { return this.connection.invoke('OpenChat', channelId); }

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using PatoQuack.Application.Voice;
+using PatoQuack.Domain.Participants;
 using PatoQuack.Server.Tests.Infrastructure;
 
 namespace PatoQuack.Server.Tests.Voice;
@@ -208,31 +209,61 @@ public sealed class VoiceSessionServiceTests(PostgresFixture db)
     }
 
     [Fact]
-    public async Task Stream_is_exclusive_per_channel_and_cleared_on_leave()
+    public async Task Camera_and_screen_are_independent_and_several_people_can_stream()
     {
         await using var services = db.CreateServices();
         var channel = await ChannelAsync();
         await RunAsync(services, async s => await s.JoinAsync(Conn("a"), await UserAsync("Ana"), channel));
         await RunAsync(services, async s => await s.JoinAsync(Conn("b"), await UserAsync("Bia"), channel));
 
-        Assert.Equal(StreamStartStatus.Started, (await RunAsync(services, s => s.StartStreamAsync(Conn("a")))).Status);
-        var second = await RunAsync(services, s => s.StartStreamAsync(Conn("b")));
-        Assert.Equal(StreamStartStatus.AlreadyStreaming, second.Status);
-        Assert.Equal(Conn("a"), second.CurrentStreamer?.ConnectionId);
+        Assert.Equal(StreamChangeStatus.Changed, (await RunAsync(services, s => s.SetStreamAsync(Conn("a"), StreamKind.Camera, true))).Status);
+        var both = await RunAsync(services, s => s.SetStreamAsync(Conn("a"), StreamKind.Screen, true));
+        Assert.Equal(StreamChangeStatus.Changed, both.Status);
+        Assert.True(both.Self!.Camera && both.Self.Screen);
+        Assert.Equal(StreamChangeStatus.Unchanged, (await RunAsync(services, s => s.SetStreamAsync(Conn("a"), StreamKind.Camera, true))).Status);
 
+        // Outra pessoa transmite ao mesmo tempo; desligar o que não está ligado não muda nada.
+        Assert.Equal(StreamChangeStatus.Changed, (await RunAsync(services, s => s.SetStreamAsync(Conn("b"), StreamKind.Screen, true))).Status);
+        Assert.Equal(StreamChangeStatus.Unchanged, (await RunAsync(services, s => s.SetStreamAsync(Conn("b"), StreamKind.Camera, false))).Status);
+
+        // Quem entra vê o que cada um transmite.
         var joined = await RunAsync(services, async s => await s.JoinAsync(Conn("c"), await UserAsync("Caio"), channel));
-        Assert.Equal(Conn("a"), joined.Streamer?.ConnectionId);
+        var ana = Assert.Single(joined.ExistingParticipants, p => p.ConnectionId == Conn("a"));
+        var bia = Assert.Single(joined.ExistingParticipants, p => p.ConnectionId == Conn("b"));
+        Assert.True(ana.Camera && ana.Screen);
+        Assert.True(!bia.Camera && bia.Screen);
 
-        Assert.Null(await RunAsync(services, s => s.StopStreamAsync(Conn("b"))));
-        Assert.True((await RunAsync(services, s => s.LeaveAsync(Conn("a"))))!.WasStreaming);
-        Assert.Equal(StreamStartStatus.Started, (await RunAsync(services, s => s.StartStreamAsync(Conn("b")))).Status);
-        Assert.Equal(StreamStartStatus.NotInChannel, (await RunAsync(services, s => s.StartStreamAsync(Conn("zz")))).Status);
+        // Desligar um tipo mantém o outro.
+        var cameraOff = await RunAsync(services, s => s.SetStreamAsync(Conn("a"), StreamKind.Camera, false));
+        Assert.Equal(StreamChangeStatus.Changed, cameraOff.Status);
+        Assert.True(!cameraOff.Self!.Camera && cameraOff.Self.Screen);
+
+        Assert.Equal(StreamChangeStatus.NotInChannel, (await RunAsync(services, s => s.SetStreamAsync(Conn("zz"), StreamKind.Camera, true))).Status);
     }
 
     [Fact]
-    public async Task Concurrent_stream_starts_allow_only_one()
+    public async Task Leaving_reports_and_ends_every_stream()
     {
         await using var services = db.CreateServices();
+        var channel = await ChannelAsync();
+        await RunAsync(services, async s => await s.JoinAsync(Conn("a"), await UserAsync("Ana"), channel));
+        await RunAsync(services, s => s.SetStreamAsync(Conn("a"), StreamKind.Camera, true));
+        await RunAsync(services, s => s.SetStreamAsync(Conn("a"), StreamKind.Screen, true));
+
+        var left = await RunAsync(services, s => s.LeaveAsync(Conn("a")));
+        Assert.True(left!.WasStreaming);
+        Assert.Equal([StreamKind.Camera, StreamKind.Screen], left.StoppedStreams);
+
+        // A mesma conexão entrando de novo começa sem transmitir nada.
+        await RunAsync(services, async s => await s.JoinAsync(Conn("a"), await UserAsync("Ana"), channel));
+        var joined = await RunAsync(services, async s => await s.JoinAsync(Conn("b"), await UserAsync("Bia"), channel));
+        Assert.False(Assert.Single(joined.ExistingParticipants).Streaming);
+    }
+
+    [Fact]
+    public async Task Concurrent_stream_changes_are_not_lost()
+    {
+        await using var services = db.CreateServices(maxParticipantsPerChannel: 7);
         var channel = await ChannelAsync();
         for (var i = 0; i < 6; i++)
         {
@@ -240,10 +271,17 @@ public sealed class VoiceSessionServiceTests(PostgresFixture db)
             await RunAsync(services, async s => await s.JoinAsync(Conn($"p{n}"), await UserAsync($"P{n}"), channel));
         }
 
-        var results = await Task.WhenAll(Enumerable.Range(0, 6)
-            .Select(i => Task.Run(() => RunAsync(services, s => s.StartStreamAsync(Conn($"p{i}"))))));
+        // Todos começam a transmitir câmera e tela ao mesmo tempo: nenhuma mudança se perde.
+        var results = await Task.WhenAll(Enumerable.Range(0, 6).SelectMany(i => new[]
+        {
+            Task.Run(() => RunAsync(services, s => s.SetStreamAsync(Conn($"p{i}"), StreamKind.Camera, true))),
+            Task.Run(() => RunAsync(services, s => s.SetStreamAsync(Conn($"p{i}"), StreamKind.Screen, true))),
+        }));
 
-        Assert.Single(results, r => r.Status == StreamStartStatus.Started);
+        Assert.All(results, r => Assert.Equal(StreamChangeStatus.Changed, r.Status));
+        var joined = await RunAsync(services, async s => await s.JoinAsync(Conn("x"), await UserAsync("X"), channel));
+        Assert.Equal(JoinStatus.Joined, joined.Status);
+        Assert.Equal(6, joined.ExistingParticipants.Count(p => p.Camera && p.Screen));
     }
 
     private static async Task<T> RunAsync<T>(IServiceProvider services, Func<IVoiceSessionService, Task<T>> action)

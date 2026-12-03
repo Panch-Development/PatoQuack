@@ -6,20 +6,26 @@ import { canPickSpeaker, isMissingDevice, saveDevice, savedDevice, withDevice } 
 import { readBool, readNumber, writePref } from '../../../core/media/preferences';
 import {
   CodecChoice, StreamKind, VideoQuality, constraintsFor, loadQuality, loadUploadBudget, normalizeQuality,
-  perViewerBitrate, pickVideoCodec, qualityLabel, saveQuality, saveUploadBudget,
+  perViewerBitrates, pickVideoCodec, qualityLabel, saveQuality, saveUploadBudget,
 } from '../../../core/media/quality';
-import { MeshVoiceSession, PeerStats } from '../../../core/rtc/mesh-voice-session';
+import { MeshVoiceSession, PeerStats, PerKind, VIDEO_KINDS } from '../../../core/rtc/mesh-voice-session';
 import { SpeakingDetector } from '../../../core/rtc/speaking-detector';
 import { VoiceSignalingService } from '../../../core/signaling/voice-signaling.service';
+import { ParticipantDto } from '../../../core/signaling/voice.models';
 import { errorMessage, errorName } from '../../../core/util/error-message';
 import { StatusLevel } from '../../../shared/ui';
 import {
-  ChannelRef, PreviewRequest, RoomParticipant, StatusEntry, Streamer, VoiceEvent, VoicePhase,
+  ChannelRef, PreviewRequest, RoomParticipant, StatusEntry, StreamView, Streamer, VoiceEvent, VoicePhase,
 } from './voice-room.models';
 
 export const LOCAL_ID = 'local';
 const MAX_LOG_ENTRIES = 50;
-const STREAM_LABELS: Record<StreamKind, string> = { screen: 'a tela', camera: 'a câmera' };
+export const STREAM_LABELS: Record<StreamKind, string> = { screen: 'a tela', camera: 'a câmera' };
+
+/** Chave do bloco de transmissão de alguém no palco. */
+export const streamKey = (connectionId: string) => `stream:${connectionId}`;
+
+const NO_VIDEO: PerKind<null> = { camera: null, screen: null };
 
 /**
  * Estado e orquestração da voz: microfone, sinalização, malha WebRTC, participantes,
@@ -50,17 +56,26 @@ export class VoiceRoomStore {
   private logSeq = 0;
 
   // ---- transmissão -----------------------------------------------------
-  private readonly _streamer = signal<Streamer | null>(null);
-  private readonly _localVideo = signal<MediaStream | null>(null);
-  private readonly _localVideoKind = signal<StreamKind | null>(null);
-  private readonly _startingStream = signal(false);
-  private readonly _remoteVideo = signal<ReadonlyMap<string, MediaStreamTrack>>(new Map());
-  /** Quem assiste: estou recebendo a transmissão de outra pessoa? (só chega vídeo se sim) */
-  private readonly _watching = signal(false);
-  /** Quem transmite: connectionIds de quem está assistindo (só eles recebem vídeo). */
+  /**
+   * Quem transmite no canal e o quê, por connectionId (nós também). Várias pessoas podem
+   * transmitir ao mesmo tempo, cada uma com câmera e/ou tela.
+   */
+  private readonly _streams = signal<ReadonlyMap<string, Streamer>>(new Map());
+  /** O que estamos transmitindo, por tipo. */
+  private readonly _localVideo = signal<PerKind<MediaStream | null>>(NO_VIDEO);
+  private readonly _starting = signal<PerKind<boolean>>({ camera: false, screen: false });
+  private readonly _remoteVideo = signal<ReadonlyMap<string, PerKind<MediaStreamTrack | null>>>(new Map());
+  /** Quem assiste: de quem estamos recebendo vídeo (só chega vídeo de quem escolhemos assistir). */
+  private readonly _watching = signal<ReadonlySet<string>>(new Set());
+  /** Quem transmite: connectionIds de quem está nos assistindo (só eles recebem vídeo). */
   private readonly _viewers = signal<ReadonlySet<string>>(new Set());
   private readonly _preview = signal<PreviewRequest | null>(null);
   private previewResolve: ((media: MediaStream | null) => void) | null = null;
+  /**
+   * Durante a entrada no canal: transmissões (id:tipo) que mudaram por evento antes da resposta do
+   * JoinChannel. A resposta é um retrato anterior a esses eventos e não pode desfazê-los.
+   */
+  private streamEventsDuringJoin: Set<string> | null = null;
 
   // ---- preferências ------------------------------------------------------
   private readonly _autoWatch = signal(readBool('pq.autoWatch', false));
@@ -93,9 +108,7 @@ export class VoiceRoomStore {
   readonly muted = this._muted.asReadonly();
   readonly deafened = this._deafened.asReadonly();
   readonly joinedAt = this._joinedAt.asReadonly();
-  readonly streamer = this._streamer.asReadonly();
-  readonly startingStream = this._startingStream.asReadonly();
-  readonly localVideoKind = this._localVideoKind.asReadonly();
+  readonly streamers = computed(() => [...this._streams().values()]);
   readonly watching = this._watching.asReadonly();
   readonly preview = this._preview.asReadonly();
   readonly autoWatch = this._autoWatch.asReadonly();
@@ -113,33 +126,54 @@ export class VoiceRoomStore {
   readonly inRoom = computed(() => this._phase() === 'in-room');
   readonly participants = computed(() => [...this._participants().values()]);
   readonly viewerCount = computed(() => this._viewers().size);
-  readonly isStreaming = computed(() => this._localVideo() !== null);
-  readonly isLocalStreamer = computed(() => {
-    const streamer = this._streamer();
-    return streamer !== null && streamer.id === this.signaling.connectionId;
+  /** O que estamos transmitindo (câmera e/ou tela). */
+  readonly localKinds = computed<PerKind<boolean>>(() => {
+    const video = this._localVideo();
+    return { camera: video.camera !== null, screen: video.screen !== null };
   });
-  /** Outra pessoa transmite: não podemos começar. */
-  readonly streamBlockedBy = computed(() => {
-    const streamer = this._streamer();
-    return streamer && !this.isLocalStreamer() ? streamer : null;
-  });
-  /** Id (na lista de participantes) de quem transmite: "local" quando somos nós. */
-  readonly streamerParticipantId = computed(() => {
-    const streamer = this._streamer();
-    if (!streamer) return null;
-    return this.isLocalStreamer() ? LOCAL_ID : streamer.id;
+  readonly isStreaming = computed(() => this.localKinds().camera || this.localKinds().screen);
+  /** Capturando (seletor do navegador ou prévia) para começar a transmitir, por tipo. */
+  readonly startingKinds = this._starting.asReadonly();
+  /** Limite de envio por pessoa de cada vídeo no ar (o teto de upload dividido entre quem assiste). */
+  readonly streamBitrates = computed(() => {
+    const kinds = this.localKinds();
+    const quality = this._quality();
+    return perViewerBitrates(
+      { camera: kinds.camera ? quality.camera : null, screen: kinds.screen ? quality.screen : null },
+      this._viewers().size, this._uploadBudget());
   });
   /**
-   * O que o palco mostra da transmissão: nossa prévia, ou o track recebido de quem transmite —
-   * só se estivermos assistindo (sem assistir, nenhum vídeo chega).
+   * Um bloco por transmissor, para o palco: a nossa prévia, ou o vídeo recebido de quem
+   * transmite — só se estivermos assistindo (sem assistir, nenhum vídeo chega).
    */
-  readonly streamSource = computed<MediaStream | null>(() => {
-    const streamer = this._streamer();
-    if (!streamer) return null;
-    if (this.isLocalStreamer()) return this._localVideo();
-    if (!this._watching()) return null;
-    const track = this._remoteVideo().get(streamer.id);
-    return track ? new MediaStream([track]) : null;
+  readonly streamViews = computed<StreamView[]>(() => {
+    const self = this.signaling.connectionId;
+    const local = this._localVideo();
+    const watching = this._watching();
+    const remote = this._remoteVideo();
+    return this.streamers().map((streamer) => {
+      const isLocal = streamer.id === self;
+      const watched = isLocal || watching.has(streamer.id);
+      let camera: MediaStream | null = null;
+      let screen: MediaStream | null = null;
+      if (isLocal) {
+        camera = local.camera;
+        screen = local.screen;
+      } else if (watched) {
+        const tracks = remote.get(streamer.id);
+        camera = streamer.camera && tracks?.camera ? new MediaStream([tracks.camera]) : null;
+        screen = streamer.screen && tracks?.screen ? new MediaStream([tracks.screen]) : null;
+      }
+      return {
+        ...streamer,
+        key: streamKey(streamer.id),
+        local: isLocal,
+        participantId: isLocal ? LOCAL_ID : streamer.id,
+        watching: watched,
+        main: screen ?? camera,
+        overlay: screen && camera ? camera : null,
+      };
+    });
   });
 
   constructor() {
@@ -369,28 +403,24 @@ export class VoiceRoomStore {
 
   // ---- transmissão -----------------------------------------------------
 
-  /** Botões de câmera/tela: ligam a transmissão daquele tipo ou, se já é a nossa, desligam. */
+  /** Botões de câmera/tela: ligam a transmissão daquele tipo ou, se já está no ar, desligam. */
   async toggleStreamAsync(kind: StreamKind): Promise<void> {
-    if (this._localVideoKind() === kind) await this.stopStreamAsync();
+    if (this._localVideo()[kind]) await this.stopStreamAsync(kind);
     else await this.startStreamAsync(kind);
   }
 
+  /** Começa a transmitir a câmera ou a tela (a outra pode já estar no ar). */
   async startStreamAsync(kind: StreamKind): Promise<void> {
-    if (!this.session || this._localVideo() || this._startingStream()) return;
-    const blockedBy = this.streamBlockedBy();
-    if (blockedBy) {
-      this.setStatus(`${blockedBy.name} já está transmitindo.`, 'warn');
-      return;
-    }
+    if (!this.session || this._localVideo()[kind] || this._starting()[kind]) return;
 
-    this._startingStream.set(true);
+    this.setStarting(kind, true);
     let media: MediaStream | null;
     try {
-      // Pede a mídia primeiro (o seletor precisa do clique); só depois reserva a vez no servidor,
-      // para não avisar a sala de uma transmissão que o usuário cancelou no seletor.
+      // Pede a mídia primeiro (o seletor precisa do clique); só depois avisa o servidor, para não
+      // anunciar à sala uma transmissão que o usuário cancelou no seletor.
       media = await this.captureVideoAsync(kind);
     } catch (error) {
-      this._startingStream.set(false);
+      this.setStarting(kind, false);
       if (errorName(error) !== 'NotAllowedError' && errorName(error) !== 'AbortError') {
         this.setStatus(`Não foi possível capturar ${STREAM_LABELS[kind]}: ${errorMessage(error)}`, 'error');
       }
@@ -404,12 +434,12 @@ export class VoiceRoomStore {
         this._preview.set({ kind, media: media! });
       });
       if (!media) {
-        this._startingStream.set(false);
+        this.setStarting(kind, false);
         return;
       }
-      if (!this.inRoom() || !this.session || this.streamBlockedBy()) {
+      if (!this.inRoom() || !this.session) {
         media.getTracks().forEach((t) => t.stop());
-        this._startingStream.set(false);
+        this.setStarting(kind, false);
         return;
       }
     }
@@ -418,81 +448,95 @@ export class VoiceRoomStore {
     track.contentHint = kind === 'screen' ? 'detail' : 'motion';
 
     try {
-      await this.signaling.startStreamAsync();
+      await this.signaling.startStreamAsync(kind);
     } catch (error) {
       media.getTracks().forEach((t) => t.stop());
-      this._startingStream.set(false);
+      this.setStarting(kind, false);
       this.setStatus(`Não foi possível transmitir: ${errorMessage(error)}`, 'error');
       return;
     }
 
-    this._startingStream.set(false);
+    this.setStarting(kind, false);
     if (!this.inRoom() || !this.session) {
       // Saímos da sala enquanto o servidor respondia.
       media.getTracks().forEach((t) => t.stop());
       return;
     }
 
-    this._localVideo.set(media);
-    this._localVideoKind.set(kind);
-    this._viewers.set(new Set());
+    this._localVideo.update((video) => ({ ...video, [kind]: media }));
     // "Parar compartilhamento" na barra do navegador (ou a câmera desconectada) também encerra.
-    track.onended = () => void this.stopStreamAsync();
+    track.onended = () => void this.stopStreamAsync(kind);
     // StreamStarted também chega para nós; marcamos já para a prévia aparecer sem esperar.
-    this._streamer.set({ id: this.signaling.connectionId!, name: this._name() });
+    this.setStream(this.signaling.connectionId!, this._name(), kind, true);
     await this.applyStreamBitrateAsync();
-    await this.session.setVideoTrackAsync(track);
+    await this.session.setVideoTrackAsync(kind, track);
     this.setStatus(`Você está transmitindo ${STREAM_LABELS[kind]}.`);
   }
 
-  async stopStreamAsync(notifyServer = true): Promise<void> {
-    const media = this._localVideo();
+  /** Para de transmitir a câmera ou a tela (a outra continua no ar). */
+  async stopStreamAsync(kind: StreamKind, notifyServer = true): Promise<void> {
+    const media = this._localVideo()[kind];
     if (!media) return;
-    this._localVideo.set(null);
-    this._localVideoKind.set(null);
+    this._localVideo.update((video) => ({ ...video, [kind]: null }));
 
     for (const t of media.getTracks()) {
       t.onended = null;
       t.stop();
     }
-    await this.session?.setVideoTrackAsync(null);
-    // Próxima transmissão começa sem ninguém assistindo (cada pessoa escolhe de novo).
-    await this.session?.clearVideoViewersAsync();
-    this._viewers.set(new Set());
-    if (this.isLocalStreamer()) this._streamer.set(null);
+    await this.session?.setVideoTrackAsync(kind, null);
+    const self = this.signaling.connectionId;
+    if (self) this.setStream(self, this._name(), kind, false);
+    if (!this.isStreaming()) {
+      // Próxima transmissão começa sem ninguém assistindo (cada pessoa escolhe de novo).
+      await this.session?.clearVideoViewersAsync();
+      this._viewers.set(new Set());
+    } else {
+      await this.applyStreamBitrateAsync(); // o que sobrou fica com o upload todo
+    }
 
     if (notifyServer && this.signaling.isConnected) {
       try {
-        await this.signaling.stopStreamAsync();
+        await this.signaling.stopStreamAsync(kind);
       } catch (error) {
         this.addLog(`Não foi possível avisar a sala do fim da transmissão: ${errorMessage(error)}`, 'warn');
       }
     }
   }
 
+  /** Para tudo o que estamos transmitindo. */
+  async stopAllStreamsAsync(notifyServer = true): Promise<void> {
+    for (const kind of VIDEO_KINDS) await this.stopStreamAsync(kind, notifyServer);
+  }
+
   /**
-   * Começa/para de assistir a transmissão de outra pessoa. Quem transmite só envia (e codifica)
-   * vídeo para quem avisou que está assistindo.
+   * Começa/para de assistir a transmissão de alguém (câmera e tela juntas). Quem transmite só
+   * envia (e codifica) vídeo para quem avisou que está assistindo.
    */
-  async setWatchingAsync(watching: boolean): Promise<void> {
-    if (!this._streamer() || this.isLocalStreamer() || this._watching() === watching) return;
-    this._watching.set(watching);
+  async setWatchingAsync(streamerId: string, watching: boolean): Promise<void> {
+    if (!this._streams().has(streamerId) || streamerId === this.signaling.connectionId) return;
+    if (this._watching().has(streamerId) === watching) return;
+    this.setWatchingLocal(streamerId, watching);
     try {
-      await this.signaling.watchStreamAsync(watching);
+      await this.signaling.watchStreamAsync(streamerId, watching);
     } catch (error) {
       this.setStatus(`Não foi possível ${watching ? 'começar a assistir' : 'parar de assistir'}: ${errorMessage(error)}`, 'warn');
     }
   }
 
+  isWatching(streamerId: string): boolean {
+    return this._watching().has(streamerId);
+  }
+
   setAutoWatch(on: boolean): void {
     this._autoWatch.set(on);
     writePref('pq.autoWatch', on);
-    if (on) void this.setWatchingAsync(true);
+    if (!on) return;
+    for (const streamer of this.streamers()) void this.setWatchingAsync(streamer.id, true);
   }
 
   /** "Alterar a transmissão": abre o seletor de novo e troca a tela sem parar a transmissão. */
   async changeScreenAsync(): Promise<void> {
-    if (this._localVideoKind() !== 'screen') return;
+    if (!this._localVideo().screen) return;
     let media: MediaStream;
     try {
       media = await this.captureVideoAsync('screen');
@@ -502,7 +546,7 @@ export class VoiceRoomStore {
       }
       return; // cancelou o seletor: segue transmitindo a tela anterior
     }
-    if (this._localVideoKind() !== 'screen') {
+    if (!this._localVideo().screen) {
       media.getTracks().forEach((t) => t.stop());
       return;
     }
@@ -514,7 +558,7 @@ export class VoiceRoomStore {
   async selectCameraAsync(deviceId: string | null): Promise<void> {
     this._cameraId.set(deviceId || null);
     saveDevice('videoinput', this._cameraId());
-    if (this._localVideoKind() !== 'camera') return;
+    if (!this._localVideo().camera) return;
     try {
       let media: MediaStream;
       try {
@@ -522,10 +566,10 @@ export class VoiceRoomStore {
       } catch (error) {
         // Em muitos celulares só uma câmera pode ficar aberta: solta a atual e tenta de novo.
         if (errorName(error) !== 'NotReadableError') throw error;
-        this._localVideo()?.getVideoTracks().forEach((t) => { t.onended = null; t.stop(); });
+        this._localVideo().camera?.getVideoTracks().forEach((t) => { t.onended = null; t.stop(); });
         media = await this.captureVideoAsync('camera');
       }
-      if (this._localVideoKind() !== 'camera') {
+      if (!this._localVideo().camera) {
         media.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -533,15 +577,13 @@ export class VoiceRoomStore {
       this.setStatus('Câmera trocada.');
     } catch (error) {
       this.setStatus(`Não foi possível trocar a câmera: ${errorMessage(error)}`, 'error');
-      if (this._localVideo()?.getVideoTracks().every((t) => t.readyState === 'ended')) await this.stopStreamAsync();
+      if (this._localVideo().camera?.getVideoTracks().every((t) => t.readyState === 'ended')) await this.stopStreamAsync('camera');
     }
   }
 
   /** Câmera em uso (para marcar no menu). */
   currentCameraId(): string | null {
-    return this._localVideoKind() === 'camera'
-      ? this._localVideo()?.getVideoTracks()[0]?.getSettings().deviceId ?? this._cameraId()
-      : this._cameraId();
+    return this._localVideo().camera?.getVideoTracks()[0]?.getSettings().deviceId ?? this._cameraId();
   }
 
   setQualityPref(kind: StreamKind, q: VideoQuality): void {
@@ -557,8 +599,8 @@ export class VoiceRoomStore {
   async changeQualityAsync(kind: StreamKind, q: VideoQuality): Promise<void> {
     this.setQualityPref(kind, q);
     const quality = this._quality()[kind];
-    const media = this._localVideo();
-    if (this._localVideoKind() !== kind || !media) return;
+    const media = this._localVideo()[kind];
+    if (!media) return;
     try {
       await media.getVideoTracks()[0].applyConstraints(constraintsFor(kind, quality));
     } catch (error) {
@@ -636,12 +678,21 @@ export class VoiceRoomStore {
     this.session = session;
 
     const channel = this._channel()!;
-    const { participants: existing, streamer } = await this.signaling.joinChannelAsync(channel.id);
+    const joinEvents = new Set<string>();
+    this.streamEventsDuringJoin = joinEvents;
+    let existing: ParticipantDto[];
+    try {
+      ({ participants: existing } = await this.signaling.joinChannelAsync(channel.id));
+    } finally {
+      if (this.streamEventsDuringJoin === joinEvents) this.streamEventsDuringJoin = null;
+    }
     for (const p of existing) {
       this.upsertParticipant(p.connectionId, { name: p.name, muted: p.muted });
+      // StreamStarted/StreamStopped podem ter chegado antes da resposta: valem mais que o retrato.
+      for (const kind of VIDEO_KINDS) {
+        if (p[kind] && !joinEvents.has(`${p.connectionId}:${kind}`)) this.setStream(p.connectionId, p.name, kind, true);
+      }
     }
-    // StreamStarted pode ter chegado antes da resposta; a resposta é o retrato no momento da entrada.
-    if (streamer && !this._streamer()) this.setStreamer({ id: streamer.connectionId, name: streamer.name });
     if (this._muted()) await this.signaling.setMutedAsync(true);
 
     // Nós acabamos de entrar: somos quem manda as offers.
@@ -658,7 +709,7 @@ export class VoiceRoomStore {
       signaling: this.signaling,
       localStream: this.localStream!,
       iceServers: this.config.iceServers,
-      videoMaxBitrate: this.config.videoMaxBitrate,
+      videoMaxBitrate: { camera: this.config.videoMaxBitrate, screen: this.config.videoMaxBitrate },
       preferredVideoCodec: codec.mimeType,
       onPeerState: (id, connection) => {
         if (!this._participants().has(id)) return;
@@ -669,8 +720,8 @@ export class VoiceRoomStore {
         this.upsertParticipant(id, { audio: stream });
         this.speaking?.watch(id, stream);
       },
-      onRemoteVideo: (id, track) => {
-        this._remoteVideo.update((map) => new Map(map).set(id, track));
+      onRemoteVideo: (id, kind, track) => {
+        this._remoteVideo.update((map) => new Map(map).set(id, { ...(map.get(id) ?? NO_VIDEO), [kind]: track }));
       },
       onPeerFailed: (id) => this.setStatus(
         `Não foi possível conectar o áudio com ${this.nameOf(id)}. Em algumas redes (NAT simétrico, firewall corporativo, 4G) é preciso um servidor TURN — configure em core/config/voice.config.ts.`,
@@ -680,43 +731,68 @@ export class VoiceRoomStore {
   }
 
   private async resetSessionAsync(): Promise<void> {
-    // O servidor encerra a transmissão sozinho quando saímos ou caímos; aqui só soltamos a captura.
-    await this.stopStreamAsync(false);
+    // O servidor encerra as transmissões sozinho quando saímos ou caímos; aqui só soltamos a captura.
+    await this.stopAllStreamsAsync(false);
     this.session?.close();
     this.session = null;
-    this.setStreamer(null);
+    this._streams.set(new Map());
+    this._watching.set(new Set());
+    this._viewers.set(new Set());
     this._remoteVideo.set(new Map());
     for (const id of this._participants().keys()) {
       if (id !== LOCAL_ID) this.removeParticipant(id);
     }
   }
 
-  /** Quem transmite mudou: ninguém está assistindo até escolher de novo (ou assistir automático). */
-  private setStreamer(streamer: Streamer | null): void {
-    const changed = this._streamer()?.id !== streamer?.id;
-    this._streamer.set(streamer);
-    if (!changed) return;
-    this._watching.set(false);
-    this._viewers.set(new Set());
-    if (streamer && streamer.id !== this.signaling.connectionId && this._autoWatch()) void this.setWatchingAsync(true);
+  private setStarting(kind: StreamKind, starting: boolean): void {
+    this._starting.update((all) => ({ ...all, [kind]: starting }));
   }
 
-  /** Limite de envio por pessoa: o da qualidade, com o teto de upload dividido entre quem assiste. */
+  /**
+   * Alguém (ou nós) ligou/desligou câmera ou tela. Quem começa a transmitir do zero ainda não tem
+   * ninguém assistindo (a não ser por "assistir automaticamente"); quem para tudo some do palco.
+   */
+  private setStream(id: string, name: string, kind: StreamKind, on: boolean): void {
+    const current = this._streams().get(id);
+    if ((current?.[kind] ?? false) === on) return;
+    const next: Streamer = { id, name: current?.name ?? name, camera: false, screen: false, ...current, [kind]: on };
+    const streaming = next.camera || next.screen;
+    this._streams.update((map) => {
+      const copy = new Map(map);
+      if (streaming) copy.set(id, next); else copy.delete(id);
+      return copy;
+    });
+    if (!streaming) {
+      // A pessoa parou tudo: do lado dela, quem assistia é esquecido.
+      this.setWatchingLocal(id, false);
+    } else if (!current && id !== this.signaling.connectionId && this._autoWatch()) {
+      void this.setWatchingAsync(id, true);
+    }
+  }
+
+  private setWatchingLocal(id: string, watching: boolean): void {
+    if (this._watching().has(id) === watching) return;
+    this._watching.update((set) => {
+      const next = new Set(set);
+      if (watching) next.add(id); else next.delete(id);
+      return next;
+    });
+  }
+
+  /** Limite de envio por pessoa de cada vídeo, com o teto de upload dividido entre quem assiste. */
   private async applyStreamBitrateAsync(): Promise<void> {
-    const kind = this._localVideoKind();
-    if (!kind || !this.session) return;
-    await this.session.setVideoMaxBitrateAsync(perViewerBitrate(this._quality()[kind], this._viewers().size, this._uploadBudget()));
+    if (!this.session || !this.isStreaming()) return;
+    await this.session.setVideoMaxBitrateAsync(this.streamBitrates());
   }
 
   /** Troca o vídeo de uma transmissão em andamento sem avisar o servidor nem renegociar. */
   private async replaceLocalVideoAsync(media: MediaStream, kind: StreamKind): Promise<void> {
-    const old = this._localVideo();
+    const old = this._localVideo()[kind];
     const [track] = media.getVideoTracks();
     track.contentHint = kind === 'screen' ? 'detail' : 'motion';
-    track.onended = () => void this.stopStreamAsync();
-    this._localVideo.set(media);
-    this._localVideoKind.set(kind);
-    await this.session?.setVideoTrackAsync(track);
+    track.onended = () => void this.stopStreamAsync(kind);
+    this._localVideo.update((video) => ({ ...video, [kind]: media }));
+    await this.session?.setVideoTrackAsync(kind, track);
     for (const t of old?.getTracks() ?? []) {
       t.onended = null;
       t.stop();
@@ -781,7 +857,10 @@ export class VoiceRoomStore {
           void this.applyStreamBitrateAsync();
         }
         void this.session?.setPeerVideoEnabledAsync(id, false);
-        if (this._streamer()?.id === id) this.setStreamer(null);
+        const streams = this._streams().get(id);
+        for (const kind of VIDEO_KINDS) {
+          if (streams?.[kind]) this.setStream(id, streams.name, kind, false);
+        }
         this.session?.removePeer(id);
         this.removeParticipant(id);
         if (name) {
@@ -790,23 +869,26 @@ export class VoiceRoomStore {
         }
       },
       userMuted: (id, muted) => this.patchParticipant(id, { muted }),
-      streamStarted: (id, name) => {
+      streamStarted: (id, name, kind) => {
         if (!this.inRoom()) return;
-        this.setStreamer({ id, name });
+        this.streamEventsDuringJoin?.add(`${id}:${kind}`);
         const self = id === this.signaling.connectionId;
-        if (!self) this.setStatus(`${name} começou a transmitir`);
-        this.events.next({ type: 'stream-started', id, name, self });
+        if (this._streams().get(id)?.[kind]) return; // já sabíamos (ex.: nós mesmos)
+        this.setStream(id, name, kind, true);
+        if (!self) this.setStatus(`${name} começou a transmitir ${STREAM_LABELS[kind]}`);
+        this.events.next({ type: 'stream-started', id, name, kind, self });
       },
-      streamStopped: (id) => {
-        const streamer = this._streamer();
-        if (streamer?.id !== id) return;
-        this.setStreamer(null);
+      streamStopped: (id, kind) => {
+        this.streamEventsDuringJoin?.add(`${id}:${kind}`);
+        const streamer = this._streams().get(id);
+        if (!streamer?.[kind]) return;
+        this.setStream(id, streamer.name, kind, false);
         const self = id === this.signaling.connectionId;
-        if (!self) this.addLog(`${streamer.name} parou de transmitir`);
-        this.events.next({ type: 'stream-stopped', id, name: streamer.name, self });
+        if (!self) this.addLog(`${streamer.name} parou de transmitir ${STREAM_LABELS[kind]}`);
+        this.events.next({ type: 'stream-stopped', id, name: streamer.name, kind, self });
       },
       viewerChanged: (id, watching) => {
-        if (!this.isLocalStreamer()) return; // a transmissão acabou no caminho
+        if (!this.isStreaming()) return; // a transmissão acabou no caminho
         this._viewers.update((set) => {
           const next = new Set(set);
           if (watching) next.add(id); else next.delete(id);

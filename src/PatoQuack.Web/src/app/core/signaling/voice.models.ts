@@ -1,19 +1,19 @@
+import { StreamKind } from '../media/quality';
+
 // Contratos do VoiceHub (espelham os DTOs de PatoQuack.Server/Voice/VoiceContracts.cs).
 
 export interface ParticipantDto {
   connectionId: string;
   name: string;
   muted: boolean;
-}
-
-export interface StreamerDto {
-  connectionId: string;
-  name: string;
+  /** Transmitindo a câmera. */
+  camera: boolean;
+  /** Transmitindo a tela. */
+  screen: boolean;
 }
 
 export interface JoinChannelResultDto {
   participants: ParticipantDto[];
-  streamer: StreamerDto | null;
 }
 
 export interface ChatMessageDto {
@@ -40,10 +40,10 @@ export interface VoiceClientHandlers {
   userJoined(connectionId: string, name: string): void;
   userLeft(connectionId: string): void;
   userMuted(connectionId: string, muted: boolean): void;
-  streamStarted(connectionId: string, name: string): void;
-  streamStopped(connectionId: string): void;
+  streamStarted(connectionId: string, name: string, kind: StreamKind): void;
+  streamStopped(connectionId: string, kind: StreamKind): void;
   channelDeleted(channelId: string): void;
-  /** Só para quem transmite: alguém começou/parou de assistir. */
+  /** Só para quem transmite: alguém começou/parou de assistir (câmera e tela juntas). */
   viewerChanged(viewerConnectionId: string, watching: boolean): void;
   /** O servidor nos tirou do canal (ex.: saímos do servidor). */
   kicked(reason: string): void;

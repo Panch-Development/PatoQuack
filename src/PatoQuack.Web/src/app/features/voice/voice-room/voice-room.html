@@ -3,30 +3,29 @@
   <h2 class="title">{{ store.channel()?.name }}</h2>
   <span class="timer" title="Tempo na chamada">{{ elapsed() }}</span>
 
-  @if (streamTitle(); as title) {
+  @if (current(); as view) {
     <span class="sep" aria-hidden="true">•</span>
     <span class="stream-title">
-      <pq-avatar [name]="store.streamer()!.name" size="sm" />
-      <span class="truncate">{{ title }}</span>
+      <pq-avatar [name]="view.name" size="sm" />
+      <span class="truncate">{{ streamTitle() }}</span>
     </span>
     <span class="badge">
-      @if (qualityLabel() && (store.isLocalStreamer() || store.watching())) {
-        <span class="quality" title="Resolução e quadros por segundo exibidos">{{ qualityLabel() }}</span>
+      @if (qualityLabel(); as quality) {
+        <span class="quality" title="Resolução e quadros por segundo exibidos">{{ quality }}</span>
       }
       <span class="live">AO VIVO</span>
     </span>
-    @if (store.isLocalStreamer()) {
+    @if (view.local) {
       <span class="viewers">{{ viewersText() }}</span>
-    }
-    @if (store.watching()) {
-      <button type="button" class="head-btn" (click)="stopWatchingAsync()">Parar de assistir</button>
+    } @else if (view.watching) {
+      <button type="button" class="head-btn" (click)="stopWatchingAsync(view)">Parar de assistir</button>
     }
   }
 
   <span class="spacer"></span>
-  @if (canPip && store.streamer()) {
+  @if (canPip && current(); as view) {
     <button type="button" class="icon-btn" aria-label="Abrir transmissão em janela flutuante" title="Janela flutuante"
-            [disabled]="!store.isLocalStreamer() && !store.watching()" (click)="togglePipAsync()">
+            [disabled]="!view.watching || !view.main" (click)="togglePipAsync()">
       <pq-icon name="pip" />
     </button>
   }
@@ -40,11 +39,9 @@
 </header>
 
 <div class="body" [class.with-chat]="chatOpen()">
-  <pq-stage [participants]="store.participants()" [streamer]="store.streamer()"
-            [streamerParticipantId]="store.streamerParticipantId()" [streamSource]="store.streamSource()"
-            [isLocalStreamer]="store.isLocalStreamer()" [watching]="store.watching()" [showNonVideo]="showNonVideo()"
+  <pq-stage [participants]="store.participants()" [streams]="store.streamViews()" [showNonVideo]="showNonVideo()"
             [focus]="focus()" [compact]="chatOpen()" [narrow]="narrow()"
-            (tileClick)="onTileClick($event)" (quality)="qualityLabel.set($event)" />
+            (tileClick)="onTileClick($event)" (quality)="onQuality($event)" />
   @if (chatOpen()) {
     <pq-chat-panel (closed)="chatOpen.set(false)" />
   }

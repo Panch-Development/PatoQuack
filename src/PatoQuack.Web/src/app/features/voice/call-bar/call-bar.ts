@@ -42,16 +42,11 @@ export class CallBar {
 
   protected streamTitle(kind: StreamKind): string {
     const label = kind === 'camera' ? 'câmera' : 'tela';
-    const mine = this.voice.localVideoKind() === kind;
-    const blockedBy = this.voice.streamBlockedBy();
-    if (mine) return `Parar de transmitir a ${label}`;
-    if (blockedBy) return `${blockedBy.name} já está transmitindo`;
-    if (this.voice.localVideoKind()) return 'Pare a transmissão atual primeiro';
-    return `Transmitir ${label}`;
+    return this.voice.localKinds()[kind] ? `Parar de transmitir a ${label}` : `Transmitir ${label}`;
   }
 
+  /** Câmera e tela são independentes: só fica desabilitado enquanto aquele tipo está começando. */
   protected streamDisabled(kind: StreamKind): boolean {
-    const mine = this.voice.localVideoKind() === kind;
-    return this.voice.startingStream() || (!mine && (!!this.voice.localVideoKind() || !!this.voice.streamBlockedBy()));
+    return this.voice.startingKinds()[kind];
   }
 }

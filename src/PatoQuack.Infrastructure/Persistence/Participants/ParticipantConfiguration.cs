@@ -18,6 +18,8 @@ internal sealed class ParticipantConfiguration : IEntityTypeConfiguration<Partic
         public const string ChannelId = "channel_id";
         public const string UserId = "user_id";
         public const string Muted = "muted";
+        public const string Camera = "camera";
+        public const string Screen = "screen";
         public const string JoinedAt = "joined_at";
     }
 
@@ -48,6 +50,16 @@ internal sealed class ParticipantConfiguration : IEntityTypeConfiguration<Partic
         builder.Property(p => p.Muted)
             .HasColumnName(Columns.Muted)
             .IsRequired();
+
+        builder.Property(p => p.Camera)
+            .HasColumnName(Columns.Camera)
+            .IsRequired();
+
+        builder.Property(p => p.Screen)
+            .HasColumnName(Columns.Screen)
+            .IsRequired();
+
+        builder.Ignore(p => p.Streaming);
 
         builder.Property(p => p.JoinedAt)
             .HasColumnName(Columns.JoinedAt)

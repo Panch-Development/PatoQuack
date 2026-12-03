@@ -18,6 +18,7 @@ const mbps = (bps: number) => `${(bps / 1_000_000).toLocaleString('pt-BR', { max
 const rate = (bytes: number, prev: number, dtMs: number) => (dtMs > 0 ? Math.max(0, ((bytes - prev) * 8 * 1000) / dtMs) : 0);
 const size = (s?: { width?: number; height?: number } | null) => (s?.width && s?.height ? `${s.width}×${s.height}` : null);
 const fps = (s?: { fps?: number } | null) => (s?.fps !== undefined ? `${Math.round(s.fps)} FPS` : null);
+const videos = (s?: { videos: number } | null) => (s && s.videos > 1 ? `${s.videos} vídeos (câmera + tela)` : null);
 
 /**
  * "Estatísticas da transmissão": o que cada conexão envia/recebe de vídeo, upload/download total
@@ -87,7 +88,7 @@ export class StatsPanel {
       if (sending) sendingTo++;
 
       const out = !p ? 'medindo…' : !sending ? 'não está enviando' : [
-        size(s.out), fps(s.out), mbps(rate(s.out!.bytes, p.out!.bytes, dt)),
+        videos(s.out), size(s.out), fps(s.out), mbps(rate(s.out!.bytes, p.out!.bytes, dt)),
         [s.out!.codec, s.out!.encoder && `(${s.out!.encoder})`].filter(Boolean).join(' '),
         s.out!.limitation && `limitado por: ${LIMITATION[s.out!.limitation] ?? s.out!.limitation}`,
       ].filter(Boolean).join(' · ');
@@ -97,7 +98,7 @@ export class StatsPanel {
         const frames = s.in!.frames - p.in!.frames;
         const decodeMs = frames > 0 ? ((s.in!.decodeTime - p.in!.decodeTime) * 1000) / frames : 0;
         inText = [
-          size(s.in), fps(s.in), mbps(rate(s.in!.bytes, p.in!.bytes, dt)),
+          videos(s.in), size(s.in), fps(s.in), mbps(rate(s.in!.bytes, p.in!.bytes, dt)),
           [s.in!.codec, s.in!.decoder && `(${s.in!.decoder})`].filter(Boolean).join(' '),
           `decodificação ${decodeMs.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ms/quadro`,
           `perdidos ${s.in!.dropped}`,

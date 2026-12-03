@@ -71,8 +71,9 @@ dotnet ef database update --project src/PatoQuack.Infrastructure --startup-proje
 
 ### Na chamada
 
-- **Palco:** um bloco 16:9 por participante (anel verde quando fala) e um para a transmissão.
-  Clicar num bloco amplia (os outros viram miniaturas no topo); clicar de novo volta para a grade.
+- **Palco:** um bloco 16:9 por participante (anel verde quando fala) e um por pessoa que transmite:
+  a tela ocupa o bloco e a câmera fica por cima num canto, **arrastável** (a posição fica salva no
+  navegador). Clicar num bloco amplia (os outros viram miniaturas no topo); clicar de novo volta para a grade.
 - **Barra de controles:** microfone, câmera e tela têm botão + menu ˅:
   - **˅ do microfone:** dispositivo de entrada e de saída (quando o navegador deixa), nível de
     entrada ao vivo, volume de saída e **Desativar áudio** (não ouve ninguém e muta; desmutar
@@ -84,7 +85,8 @@ dotnet ef database update --project src/PatoQuack.Infrastructure --startup-proje
     assistir automaticamente, som de mensagens, estatísticas) e **desligar**.
 - **Trocar microfone/câmera/saída no meio da chamada** não renegocia a conexão (`replaceTrack`). Se
   o microfone desconectar, volta para o padrão sozinho. As escolhas ficam salvas no navegador.
-- **Cabeçalho:** canal, cronômetro, quem transmite, selo de resolução/FPS que **este** navegador está
+- **Cabeçalho:** canal, cronômetro e a transmissão em destaque (a ampliada; senão a sua; senão a
+  primeira que você assiste): quem transmite, selo de resolução/FPS que **este** navegador está
   exibindo, "N assistindo" (para quem transmite), "Parar de assistir", janela flutuante e tela cheia.
 
 ### Chat de texto
@@ -106,7 +108,7 @@ e, se ela desistir, novas tentativas espaçadas; ao voltar, o chat aberto é rea
 - **Permissão:** abrir, ler e enviar exigem ser membro do servidor do canal (conferido no banco a
   cada ação; enviar exige a permissão `SendMessages`). Sair do servidor ou apagá-lo (ou o canal)
   tira a pessoa da chamada **e** do chat, com um aviso só por conexão.
-- **Extras:** "Fulano está digitando…", linhas de sistema (entrou, saiu, começou/parou de transmitir —
+- **Extras:** "Fulano está digitando…", linhas de sistema (entrou, saiu, começou/parou de transmitir a câmera ou a tela —
   geradas no navegador, não guardadas), "Novas mensagens ↓" e bipe para mensagem fora da vista.
 
 ### Dono x membro
@@ -196,7 +198,8 @@ Os testes do servidor precisam do Docker rodando: o Testcontainers sobe um Postg
 - `Servers/ServerServiceTests`: dono x membro x quem não é membro em cada ação, convites
   (padrão, opções, limite de usos com aceites simultâneos, revogação, validade), canais (nome único por servidor, limite), renomear e excluir.
 - `Voice/VoiceSessionServiceTests`: presença contra o Postgres real: capacidade, isolamento entre
-  canais, mute, transmissão e concorrência (50 entradas simultâneas nunca passam do limite).
+  canais, mute, transmissão (câmera e tela independentes, várias pessoas) e concorrência (50
+  entradas simultâneas nunca passam do limite; mudanças de transmissão simultâneas não se perdem).
 - `Api/AuthEndpointsTests`: cadastro, login, logout, cookie HttpOnly/SameSite, 401 sem sessão,
   429 no bloqueio e recusa sem o cabeçalho `X-PatoQuack`.
 - `Api/ServerEndpointsTests`: a API REST de servidores, membros, sair e convites (201/200/400/403/404/409).
@@ -371,27 +374,32 @@ Regras importantes:
 - **Falha de conexão.** Se uma peer connection vai para `failed`, quem iniciou tenta um ICE restart
   uma vez. Se falhar de novo, a UI avisa que provavelmente falta um servidor TURN.
 
-## Transmissão de vídeo (tela ou câmera)
+## Transmissão de vídeo (câmera e tela)
 
-Uma pessoa por canal pode transmitir a tela ou a câmera (estilo "Go Live"); os demais assistem e a
-voz continua normal para todos.
+Cada pessoa pode transmitir a câmera, a tela ou as duas juntas, e várias pessoas podem transmitir no
+mesmo canal (estilo "Go Live"); os demais assistem e a voz continua normal para todos.
 
-- **Servidor.** A tabela `voice_channels` guarda quem transmite em cada canal
-  (`streamer_connection_id`, no máximo 1, checado com o canal travado). `StartStream()` lança `HubException` se alguém já transmite; senão avisa o canal com
-  `StreamStarted(connId, nome)`. `StopStream()` avisa com `StreamStopped(connId)`. Sair ou cair
-  encerra a transmissão automaticamente. `JoinChannel` retorna `{ participants, streamer }`.
-- **Cliente.** Toda `RTCPeerConnection` nasce com um transceiver de vídeo vazio em `sendrecv`
-  (quem responde muda o transceiver criado pela offer para `sendrecv`). Transmitir é só
-  `sender.replaceTrack(track)` em todas as conexões, sem renegociar; parar é `replaceTrack(null)`.
-  Quem transmite aplica o track atual em toda conexão nova, então quem entra no meio já recebe o
-  vídeo. Fechar o compartilhamento pela barra do navegador (`track.onended`) também encerra.
+- **Servidor.** A tabela `participants` guarda o que cada um transmite (`camera`, `screen`), mudado
+  com o canal travado. `StartStream(kind)` e `StopStream(kind)` (`"camera"` ou `"screen"`; outro valor
+  lança `HubException`) avisam o canal com `StreamStarted(connId, nome, kind)` e
+  `StreamStopped(connId, kind)`; repetir o estado atual não avisa de novo. Sair ou cair encerra as
+  transmissões (um `StreamStopped` por tipo, antes do `UserLeft`). `JoinChannel` retorna
+  `{ participants }`, cada um com `camera` e `screen`.
+- **Cliente.** Toda `RTCPeerConnection` nasce com **dois** transceivers de vídeo vazios em
+  `sendrecv`, sempre na ordem câmera, tela (quem responde muda os criados pela offer para
+  `sendrecv`); quem recebe sabe qual é qual pela posição. Transmitir é só
+  `sender.replaceTrack(track)` no transceiver daquele tipo, sem renegociar; parar é
+  `replaceTrack(null)`. Quem transmite aplica os tracks atuais em toda conexão nova, então quem
+  entra no meio já recebe o vídeo. Fechar o compartilhamento pela barra do navegador
+  (`track.onended`) também encerra aquele tipo.
 - **Assistir sob demanda.** Em malha, quem transmite codifica uma cópia por pessoa. Por isso o vídeo
   só vai para quem clica em **Assistir** (ou liga "assistir automaticamente"): o cliente chama
-  `WatchStream(true|false)` e o hub avisa só quem transmite (`ViewerChanged`), que faz
-  `replaceTrack` apenas nessas conexões. Por isso o canal comporta **8** pessoas.
+  `WatchStream(quem, true|false)` e o hub avisa só essa pessoa (`ViewerChanged`), que faz
+  `replaceTrack` da câmera e da tela apenas nessas conexões. Por isso o canal comporta **8** pessoas.
 - **Qualidade e banda.** Resolução/FPS são um teto de captura (`applyConstraints` ao vivo, sem
   recapturar). Cada resolução tem seu limite de envio, e o **upload máximo** (5/10/20 Mbps ou sem
-  limite) é dividido entre quem assiste. Sem banda/CPU, a tela mantém a nitidez e cai o FPS; a
+  limite) é dividido entre quem assiste; com câmera e tela juntas e sem caber no teto, a tela tem
+  prioridade e a câmera fica com ~1/4. Sem banda/CPU, a tela mantém a nitidez e cai o FPS; a
   câmera mantém o FPS e cai a resolução (`degradationPreference`).
 - **Codec.** Preferimos **H.264** quando há codificador por hardware (ou no Mac): ~45% contra ~95% de
   CPU do VP8 enviando 720p para 4 pessoas. `localStorage['pq.codec'] = 'video/VP8'` força outro

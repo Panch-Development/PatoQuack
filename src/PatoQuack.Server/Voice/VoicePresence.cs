@@ -26,10 +26,10 @@ public sealed class VoicePresence(
 
         var group = VoiceHub.GroupName(left.Participant.ChannelId);
 
-        // A transmissão (se havia) termina na mesma transação da saída; avisa antes do UserLeft.
-        if (left.WasStreaming)
+        // As transmissões (se havia) terminam na mesma transação da saída; avisa antes do UserLeft.
+        foreach (var kind in left.StoppedStreams)
         {
-            await hub.Clients.Group(group).StreamStopped(connectionId);
+            await hub.Clients.Group(group).StreamStopped(connectionId, VoiceInput.StreamKindName(kind));
         }
 
         await hub.Groups.RemoveFromGroupAsync(connectionId, group);

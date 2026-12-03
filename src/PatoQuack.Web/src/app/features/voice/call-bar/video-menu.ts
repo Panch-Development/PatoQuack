@@ -12,8 +12,8 @@ import { VoiceRoomStore } from '../data/voice-room.store';
   imports: [Icon, MenuItem, MenuSeparator, Select, Switch],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (kind() === 'screen' && voice.localVideoKind() === 'screen') {
-      <button pqMenuItem danger (click)="voice.stopStreamAsync()"><pq-icon name="stop" />Parar de transmitir</button>
+    @if (kind() === 'screen' && voice.localKinds().screen) {
+      <button pqMenuItem danger (click)="voice.stopStreamAsync('screen')"><pq-icon name="stop" />Parar de transmitir</button>
       <button pqMenuItem (click)="voice.changeScreenAsync()"><pq-icon name="swap" />Alterar a transmissão</button>
       <pq-menu-separator />
     }
@@ -58,8 +58,10 @@ export class VideoMenu {
   protected readonly quality = computed(() => this.voice.quality()[this.kind()]);
   protected readonly resolutions = computed(() => resolutionsFor(this.kind()).map((r) => ({ value: r.id, label: r.label })));
   protected readonly estimate = computed(() => {
-    const viewers = this.voice.localVideoKind() === this.kind() ? this.voice.viewerCount() : 0;
-    return uploadEstimate(this.quality(), viewers, this.voice.uploadBudget());
+    const kind = this.kind();
+    if (!this.voice.localKinds()[kind]) return uploadEstimate(this.quality(), 0, this.voice.uploadBudget());
+    // No ar: o limite por pessoa já considera a outra transmissão (câmera e tela dividem o upload).
+    return uploadEstimate(this.quality(), this.voice.viewerCount(), this.voice.uploadBudget(), this.voice.streamBitrates()[kind]);
   });
 
   constructor() {

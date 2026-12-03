@@ -6,7 +6,7 @@ namespace PatoQuack.Domain.Channels;
 /// Os métodos "Locked" travam o canal até o fim da transação corrente
 /// (<see cref="Abstractions.IUnitOfWork.BeginTransactionAsync"/>). Todas as operações que mudam
 /// a presença num canal passam por esse lock, o que torna atômicos o "checar limite + inserir"
-/// e o "checar transmissor + marcar".
+/// e as mudanças de mute e de transmissão.
 /// </summary>
 public interface IVoiceChannelRepository
 {
@@ -33,7 +33,4 @@ public interface IVoiceChannelRepository
 
     /// <summary>Busca, travando-o, o canal em que a conexão está, ou null. Exige transação aberta.</summary>
     Task<VoiceChannel?> GetLockedByParticipantAsync(string connectionId, CancellationToken cancellationToken = default);
-
-    /// <summary>Encerra todas as transmissões imediatamente (usado ao reiniciar).</summary>
-    Task ClearAllStreamersAsync(CancellationToken cancellationToken = default);
 }

@@ -101,13 +101,40 @@ export function perViewerBitrate(q: VideoQuality, viewers: number, budget: numbe
   return Math.max(MIN_VIEWER_BITRATE, Math.min(base, Math.floor(budget / viewers)));
 }
 
-/** Texto da estimativa de upload: bitrate por pessoa × quem está assistindo, dentro do teto. */
-export function uploadEstimate(q: VideoQuality, viewers: number, budget: number): string {
+/**
+ * Limites por pessoa de cada vídeo no ar (câmera e/ou tela; null = desligado). Sozinho, igual a
+ * perViewerBitrate. Juntos e sem caber no teto: a tela tem prioridade e a câmera (que aparece
+ * pequena, sobre a tela) fica com ~1/4 do que cabe por pessoa.
+ */
+export function perViewerBitrates(
+  qualities: Record<StreamKind, VideoQuality | null>, viewers: number, budget: number,
+): Record<StreamKind, number> {
+  const result: Record<StreamKind, number> = { camera: 0, screen: 0 };
+  const { camera, screen } = qualities;
+  if (!camera || !screen) {
+    if (camera) result.camera = perViewerBitrate(camera, viewers, budget);
+    if (screen) result.screen = perViewerBitrate(screen, viewers, budget);
+    return result;
+  }
+  const base = { camera: bitrateFor(camera), screen: bitrateFor(screen) };
+  const share = budget && viewers > 0 ? Math.floor(budget / viewers) : Infinity;
+  if (base.camera + base.screen <= share) return base;
+  const cameraShare = Math.max(MIN_VIEWER_BITRATE, Math.min(base.camera, Math.floor(share / 4)));
+  result.screen = Math.max(MIN_VIEWER_BITRATE, Math.min(base.screen, share - cameraShare));
+  // Se a tela pede pouco, a sobra volta para a câmera.
+  result.camera = Math.max(cameraShare, Math.min(base.camera, share - result.screen));
+  return result;
+}
+
+/**
+ * Texto da estimativa de upload: bitrate por pessoa × quem está assistindo, dentro do teto.
+ * `per` = limite por pessoa já calculado (ex.: câmera e tela dividindo o teto).
+ */
+export function uploadEstimate(q: VideoQuality, viewers: number, budget: number, per = perViewerBitrate(q, viewers, budget)): string {
   if (viewers <= 0) {
     const cap = budget ? ` · no máximo ${mbps(budget)} Mbps no total` : '';
     return `≈ ${mbps(bitrateFor(q))} Mbps por pessoa que assistir${cap}`;
   }
-  const per = perViewerBitrate(q, viewers, budget);
   const who = viewers === 1 ? '1 pessoa assistindo' : `${viewers} pessoas assistindo`;
   const reduced = per < bitrateFor(q) ? ' · reduzido pelo upload máximo' : '';
   return `≈ ${mbps(per * viewers)} Mbps de upload (${mbps(per)} Mbps × ${who})${reduced}`;
