@@ -1,21 +1,15 @@
-<main class="app">
-  <header class="topbar">
-    <div class="brand">
+<!-- Uma única router-outlet: entrar e sair da conta troca só a moldura, sem recriar a página. -->
+<div [class.shell]="auth.isLoggedIn()" [class.guest]="!auth.isLoggedIn()">
+  @if (auth.isLoggedIn()) {
+    <pq-server-rail class="rail" />
+  } @else {
+    <header class="brand">
       <a routerLink="/" class="home-link"><h1>PatoQuack</h1></a>
       <pq-badge tone="accent">voz</pq-badge>
-    </div>
-
-    @if (auth.user(); as user) {
-      <div class="account">
-        <pq-avatar [name]="user.name" size="sm" />
-        <div class="who">
-          <pq-label size="sm" strong truncate>{{ user.name }}</pq-label>
-          <pq-label size="xs" tone="muted" truncate>&#64;{{ user.username }}</pq-label>
-        </div>
-        <button pqButton type="button" size="sm" (click)="logoutAsync()">Sair</button>
-      </div>
-    }
-  </header>
-
+    </header>
+  }
   <router-outlet />
-</main>
+  @if (auth.isLoggedIn()) {
+    <pq-user-panel class="user" (logout)="logoutAsync()" />
+  }
+</div>

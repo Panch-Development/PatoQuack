@@ -6,7 +6,7 @@ import { App } from './app';
 import { DEFAULT_VOICE_CONFIG, VOICE_CONFIG } from './core/config/voice.config';
 
 describe('App', () => {
-  it('mostra a marca com link para o início', async () => {
+  it('sem sessão mostra a marca com link para o início e não monta a moldura logada', async () => {
     await TestBed.configureTestingModule({
       imports: [App],
       providers: [
@@ -21,6 +21,7 @@ describe('App', () => {
 
     expect(element.querySelector('h1')?.textContent).toContain('PatoQuack');
     expect(element.querySelector('a.home-link')?.getAttribute('href')).toBe('/');
-    expect(element.querySelector('.account')).toBeNull(); // sem sessão
+    expect(element.querySelector('pq-server-rail')).toBeNull();
+    expect(element.querySelector('pq-user-panel')).toBeNull();
   });
 });

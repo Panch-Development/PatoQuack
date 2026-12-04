@@ -54,6 +54,9 @@ export type VoicePhase = 'idle' | 'joining' | 'in-room';
 export interface ChannelRef {
   id: string;
   name: string;
+  /** Servidor do canal (para o painel "Voz conectada" e a barra de servidores). */
+  serverId?: string;
+  serverName?: string;
 }
 
 /** Eventos da chamada para quem não é a tela de voz (ex.: o chat mostra "Ana entrou"). */

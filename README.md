@@ -127,6 +127,10 @@ Só o **dono** gerencia os convites e pode criar, renomear e excluir canais, ren
 (ou o servidor) tira da voz quem estiver nele (`ChannelDeleted`); sair do servidor faz o SERVIDOR
 tirar a pessoa da chamada (`Kicked`), sem depender do navegador obedecer.
 
+Na tela, as ações do servidor ficam no menu do nome do servidor (topo da coluna dos canais), as de
+cada canal aparecem ao passar o mouse sobre ele, e a lista de membros fica à direita (abre por cima
+do conteúdo em telas estreitas).
+
 As regras ficam em `ServerPermission` (enum de flags no Domain): os casos de uso conferem
 permissões, nunca "é dono?". Hoje o dono tem todas e o membro tem
 `ViewChannels | ConnectVoice | SendMessages | ViewMembers` (`ServerPermissions.For`). Para roles, basta pendurar as roles em `ServerMember` e somar as
@@ -443,6 +447,9 @@ quem transmite: o bloco some para os outros.
 - **Chat guardado em texto puro** no banco, visível para quem é membro do servidor (com retenção de
   30 dias). Linhas de sistema não são guardadas.
 - **A lista de canais não mostra quem está em cada um** (só dentro do canal).
+- **Sem status online.** A lista de membros mostra todos, sem separar quem está conectado (o
+  servidor só sabe quem está em chamada ou com um chat aberto). Não há canais só de texto: todo
+  canal é de voz e tem chat.
 
 ## Próximos passos previstos
 

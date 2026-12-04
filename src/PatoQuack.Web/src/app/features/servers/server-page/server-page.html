@@ -1,108 +1,136 @@
 @if (store.server(); as server) {
-  <header class="server-header">
-    <div class="title-row">
-      <h2 class="server-name">{{ server.name }}</h2>
-      @if (server.isOwner) {
-        <pq-badge tone="accent">dono</pq-badge>
-      }
-    </div>
-    <div class="header-actions">
+  <aside class="pq-side" [attr.aria-label]="'Canais de ' + server.name">
+    <pq-menu class="server-menu" [(open)]="serverMenu" placement="bottom" align="start" label="Opções do servidor">
+      <button pqMenuTrigger type="button" class="pq-bar server-button" [attr.aria-expanded]="serverMenu()"
+              aria-haspopup="true" (click)="serverMenu.set(!serverMenu())">
+        <h2 class="pq-bar-title">{{ server.name }}</h2>
+        <pq-icon name="chevron" class="chevron" [class.open]="serverMenu()" />
+      </button>
       @if (store.can('manageInvites')) {
-        <button pqButton type="button" size="sm" variant="primary" (click)="openDialog({ kind: 'invite' })">Convidar pessoas</button>
+        <button pqMenuItem (click)="menuAction({ kind: 'invite' })"><pq-icon name="user-plus" />Convidar pessoas</button>
       }
       @if (store.can('viewMembers')) {
-        <button pqButton type="button" size="sm" (click)="openMembersAsync()">Membros</button>
+        <button pqMenuItem (click)="serverMenu.set(false); membersOpen.set(true)"><pq-icon name="users" />Ver membros</button>
       }
-      @if (!server.isOwner) {
-        <button pqButton type="button" size="sm" variant="danger" (click)="openDialog({ kind: 'leave-server' })">Sair do servidor</button>
+      @if (store.can('manageChannels')) {
+        <button pqMenuItem (click)="menuAction({ kind: 'create-channel' })"><pq-icon name="plus" />Criar canal</button>
       }
       @if (store.can('manageServer')) {
-        <button pqButton type="button" size="sm" (click)="openDialog({ kind: 'rename-server' })">Renomear</button>
+        <button pqMenuItem (click)="menuAction({ kind: 'rename-server' })"><pq-icon name="pencil" />Renomear servidor</button>
+      }
+      @if (!server.isOwner || store.can('deleteServer')) {
+        <pq-menu-separator />
+      }
+      @if (!server.isOwner) {
+        <button pqMenuItem danger (click)="menuAction({ kind: 'leave-server' })"><pq-icon name="logout" />Sair do servidor</button>
       }
       @if (store.can('deleteServer')) {
-        <button pqButton type="button" size="sm" variant="danger" (click)="openDialog({ kind: 'delete-server' })">Excluir servidor</button>
+        <button pqMenuItem danger (click)="menuAction({ kind: 'delete-server' })"><pq-icon name="trash" />Excluir servidor</button>
       }
-    </div>
-  </header>
+    </pq-menu>
 
-  <div class="layout">
-    <aside>
-      <pq-card>
-        <div pqCardHeader>
-          <pq-label tone="muted" size="xs" strong class="section-title">Canais de voz</pq-label>
-        </div>
-
-        <pq-grid [items]="store.channels()" [trackBy]="byId" minItemWidth="100%" gap="var(--pq-space-1)"
-                 [emptyText]="store.can('manageChannels') ? 'Nenhum canal ainda. Crie o primeiro abaixo.' : 'Nenhum canal ainda.'"
-                 aria-label="Canais de voz">
-          <ng-template pqGridItem [pqGridItemOf]="store.channels()" let-channel>
-            <div class="channel-row">
-              <a pqButton block align="start" [routerLink]="['c', channel.id]"
-                 routerLinkActive #active="routerLinkActive" [variant]="active.isActive ? 'primary' : 'secondary'"
-                 [attr.aria-current]="active.isActive ? 'page' : null">
-                <span class="hash" aria-hidden="true">#</span>
-                <pq-label truncate>{{ channel.name }}</pq-label>
-              </a>
-              <button pqButton type="button" size="sm" class="icon"
-                      [variant]="voice.inRoom() && chat.channel()?.id === channel.id ? 'primary' : 'secondary'"
-                      [attr.aria-label]="'Abrir o chat de ' + channel.name" title="Abrir só o chat"
-                      (click)="openChat(channel)"><pq-icon name="chat" /></button>
-              @if (store.can('manageChannels')) {
-                <button pqButton type="button" size="sm" class="icon" [attr.aria-label]="'Renomear ' + channel.name"
-                        title="Renomear" (click)="openDialog({ kind: 'rename-channel', channel })">✎</button>
-                <button pqButton type="button" size="sm" class="icon" [attr.aria-label]="'Excluir ' + channel.name"
-                        title="Excluir" (click)="openDialog({ kind: 'delete-channel', channel })">✕</button>
-              }
-            </div>
-            @if (voice.inRoom() && voice.channel()?.id === channel.id) {
-              <pq-participant-list class="participants" />
-            }
-          </ng-template>
-        </pq-grid>
-
+    <nav class="pq-scroll channels" aria-label="Canais">
+      <div class="category">
+        <span class="category-name" id="channels-heading">Canais</span>
         @if (store.can('manageChannels')) {
-          <form class="new-channel" [formGroup]="newChannelForm" (ngSubmit)="createChannelAsync()">
-            <label class="visually-hidden" for="new-channel">Nome do novo canal</label>
-            <input pqInput id="new-channel" formControlName="name" maxlength="32" placeholder="Novo canal" />
-            <button pqButton type="submit" size="sm" [loading]="creatingChannel()">Criar</button>
-          </form>
-          @if (channelError()) {
-            <pq-label tone="danger" size="xs" role="alert">{{ channelError() }}</pq-label>
-          }
+          <button type="button" class="icon-btn" aria-label="Criar canal" title="Criar canal"
+                  (click)="openDialog({ kind: 'create-channel' })"><pq-icon name="plus" /></button>
         }
-      </pq-card>
-    </aside>
+      </div>
 
-    <section class="content">
-      <router-outlet />
-    </section>
-  </div>
-
-  <pq-invite-dialog [open]="dialog()?.kind === 'invite'" [serverId]="server.id" [serverName]="server.name"
-                    (closed)="closeDialog()" />
-
-  <pq-dialog [open]="dialog()?.kind === 'members'" heading="Membros" (closed)="closeDialog()">
-    @if (members(); as list) {
-      <ul class="members">
-        @for (member of list; track member.userId) {
+      @if (store.channels().length === 0) {
+        <p class="empty">{{ store.can('manageChannels') ? 'Nenhum canal ainda. Crie o primeiro no +.' : 'Nenhum canal ainda.' }}</p>
+      }
+      <ul aria-labelledby="channels-heading">
+        @for (channel of store.channels(); track channel.id) {
           <li>
-            <pq-avatar [name]="member.name" size="sm" />
-            <span class="member-name">{{ member.name }} <small>&#64;{{ member.username }}</small></span>
-            @if (member.isOwner) {
-              <pq-badge tone="accent">dono</pq-badge>
+            <div class="channel" [class.active]="active.isActive">
+              <a class="channel-link" [routerLink]="['c', channel.id]" routerLinkActive #active="routerLinkActive"
+                 [attr.aria-current]="active.isActive ? 'page' : null"
+                 [attr.aria-label]="channel.name + (inCall(channel.id) ? ' (você está na chamada)' : '')">
+                <pq-icon name="volume" class="kind" [class.live]="inCall(channel.id)" />
+                <span class="channel-name">{{ channel.name }}</span>
+              </a>
+              <span class="actions">
+                <button type="button" class="icon-btn" [class.on]="voice.inRoom() && chat.channel()?.id === channel.id"
+                        [attr.aria-label]="'Abrir o chat de ' + channel.name" title="Abrir só o chat"
+                        (click)="openChat(channel)"><pq-icon name="chat" /></button>
+                @if (store.can('manageChannels')) {
+                  <button type="button" class="icon-btn" [attr.aria-label]="'Renomear ' + channel.name" title="Renomear"
+                          (click)="openDialog({ kind: 'rename-channel', channel })"><pq-icon name="pencil" /></button>
+                  <button type="button" class="icon-btn danger" [attr.aria-label]="'Excluir ' + channel.name" title="Excluir"
+                          (click)="openDialog({ kind: 'delete-channel', channel })"><pq-icon name="trash" /></button>
+                }
+              </span>
+            </div>
+            @if (inCall(channel.id)) {
+              <pq-participant-list class="participants" />
             }
           </li>
         }
       </ul>
-    } @else if (dialogError()) {
-      <pq-label tone="danger" size="sm">{{ dialogError() }}</pq-label>
-    } @else {
-      <pq-label tone="muted" size="sm">Carregando…</pq-label>
-    }
-    <div pqDialogActions>
-      <button pqButton type="button" (click)="closeDialog()">Fechar</button>
+    </nav>
+  </aside>
+
+  <section class="pq-main">
+    <header class="pq-bar main-bar">
+      @if (activeChannel(); as channel) {
+        <pq-icon name="volume" class="bar-icon" />
+        <h2 class="pq-bar-title">{{ channel.name }}</h2>
+      } @else {
+        <h2 class="pq-bar-title">{{ server.name }}</h2>
+      }
+      <span class="spacer"></span>
+      @if (store.can('manageInvites')) {
+        <button type="button" class="icon-btn" aria-label="Convidar pessoas" title="Convidar pessoas"
+                (click)="openDialog({ kind: 'invite' })"><pq-icon name="user-plus" /></button>
+      }
+      @if (store.can('viewMembers')) {
+        <button type="button" class="icon-btn" [class.on]="membersOpen()" [attr.aria-pressed]="membersOpen()"
+                [attr.aria-label]="membersOpen() ? 'Esconder lista de membros' : 'Mostrar lista de membros'"
+                [title]="membersOpen() ? 'Esconder lista de membros' : 'Mostrar lista de membros'"
+                (click)="membersOpen.set(!membersOpen())"><pq-icon name="users" /></button>
+      }
+    </header>
+
+    <div class="main-body">
+      <div class="content">
+        <router-outlet />
+      </div>
+
+      @if (store.can('viewMembers') && membersOpen()) {
+        <aside class="members" aria-labelledby="members-heading">
+          @if (members(); as list) {
+            <h3 class="members-title" id="members-heading">Membros — {{ list.length }}</h3>
+            <ul>
+              @for (member of list; track member.userId) {
+                <li [title]="member.name + ' (@' + member.username + ')'">
+                  <pq-avatar [name]="member.name" size="sm" />
+                  <span class="member-name">{{ member.name }}</span>
+                  @if (member.isOwner) {
+                    <span class="crown" role="img" aria-label="dono do servidor" title="Dono do servidor"><pq-icon name="crown" /></span>
+                  }
+                </li>
+              }
+            </ul>
+          } @else if (membersError()) {
+            <h3 class="members-title" id="members-heading">Membros</h3>
+            <p class="empty danger">{{ membersError() }}</p>
+          } @else {
+            <h3 class="members-title" id="members-heading">Membros</h3>
+            <p class="empty">Carregando…</p>
+          }
+        </aside>
+      }
     </div>
-  </pq-dialog>
+  </section>
+
+  <pq-invite-dialog [open]="dialog()?.kind === 'invite'" [serverId]="server.id" [serverName]="server.name"
+                    (closed)="closeDialog()" />
+
+  <pq-prompt-dialog [open]="dialog()?.kind === 'create-channel'" heading="Criar canal" label="Nome do canal"
+                    confirmLabel="Criar canal" [busy]="dialogBusy()" [error]="dialogError()"
+                    (submitted)="createChannelAsync($event)" (cancelled)="closeDialog()" />
 
   <pq-confirm-dialog [open]="dialog()?.kind === 'leave-server'" heading="Sair do servidor?"
                      [message]="'Você deixa de ver os canais de ' + server.name + ' e sai da chamada, se estiver nela. Para voltar, precisa de um convite.'"
@@ -126,12 +154,19 @@
                      [message]="'O canal #' + (dialogChannel()?.name ?? '') + ' será removido e quem estiver nele sai da voz.'"
                      confirmLabel="Excluir canal" danger [busy]="dialogBusy()" [error]="dialogError()"
                      (confirmed)="deleteChannelAsync()" (cancelled)="closeDialog()" />
-} @else if (store.error()) {
-  <pq-card>
-    <div pqCardHeader><h2 class="server-name">Não foi possível abrir o servidor</h2></div>
-    <pq-label tone="danger">{{ store.error() }}</pq-label>
-    <a pqButton routerLink="/">Voltar ao início</a>
-  </pq-card>
 } @else {
-  <pq-label tone="muted">Carregando servidor…</pq-label>
+  <aside class="pq-side" aria-label="Servidor"><header class="pq-bar"></header></aside>
+  <section class="pq-main">
+    <div class="pq-scroll state">
+      @if (store.error()) {
+        <pq-card>
+          <div pqCardHeader><h2 class="state-title">Não foi possível abrir o servidor</h2></div>
+          <pq-label tone="danger">{{ store.error() }}</pq-label>
+          <a pqButton routerLink="/">Voltar ao início</a>
+        </pq-card>
+      } @else {
+        <pq-label tone="muted">Carregando servidor…</pq-label>
+      }
+    </div>
+  </section>
 }

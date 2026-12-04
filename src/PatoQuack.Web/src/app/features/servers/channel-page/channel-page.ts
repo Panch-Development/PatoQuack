@@ -5,6 +5,7 @@ import { Card, Label, StatusMessage } from '../../../shared/ui';
 import { ChatPanel } from '../../chat/chat-panel/chat-panel';
 import { ChatStore } from '../../chat/chat.store';
 import { ActivityLog } from '../../voice/activity-log/activity-log';
+import { ChannelRef } from '../../voice/data/voice-room.models';
 import { VoiceRoomStore } from '../../voice/data/voice-room.store';
 import { VoiceJoinCard } from '../../voice/voice-join-card/voice-join-card';
 import { VoiceRoom } from '../../voice/voice-room/voice-room';
@@ -36,8 +37,9 @@ import { ServerStore } from '../data/server.store';
     <pq-activity-log [entries]="voice.log()" />
   `,
   styles: `
-    :host { display: grid; gap: var(--pq-space-4); }
-    .idle-chat { height: min(60vh, 640px); }
+    :host { display: flex; flex-direction: column; gap: var(--pq-space-3); min-height: 100%; padding: var(--pq-space-3); }
+    pq-voice-room { flex: 1; }
+    .idle-chat { flex: 1; min-height: 360px; }
   `,
 })
 export class ChannelPage {
@@ -58,7 +60,7 @@ export class ChannelPage {
     effect(() => {
       const channel = this.channel();
       if (channel && this.voice.inRoom() && this.voice.channel()?.id !== channel.id) {
-        void this.voice.switchChannelAsync({ id: channel.id, name: channel.name });
+        void this.voice.switchChannelAsync(this.ref(channel));
       }
     });
 
@@ -91,8 +93,13 @@ export class ChannelPage {
     });
   }
 
+  private ref(channel: { id: string; name: string }): ChannelRef {
+    const server = this.server.server();
+    return { id: channel.id, name: channel.name, serverId: server?.id, serverName: server?.name };
+  }
+
   protected join(): void {
     const channel = this.channel();
-    if (channel) void this.voice.joinAsync({ id: channel.id, name: channel.name });
+    if (channel) void this.voice.joinAsync(this.ref(channel));
   }
 }

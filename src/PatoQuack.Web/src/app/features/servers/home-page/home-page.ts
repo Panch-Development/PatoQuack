@@ -6,6 +6,7 @@ import { ServersApiService } from '../../../core/api/servers-api.service';
 import { AuthStore } from '../../../core/auth/auth.store';
 import { errorMessage } from '../../../core/util/error-message';
 import { parseInviteCode } from '../../../core/util/invite-code';
+import { ServerListStore } from '../data/server-list.store';
 import {
   Avatar, Badge, Button, Card, FormField, Grid, GridItem, Label, TextInput,
 } from '../../../shared/ui';
@@ -34,8 +35,7 @@ export class HomePage {
   protected readonly createForm = new FormGroup({ name: this.serverName });
   protected readonly inviteForm = new FormGroup({ invite: this.invite });
 
-  protected readonly servers = signal<ServerSummaryDto[] | null>(null);
-  protected readonly serversError = signal<string | null>(null);
+  protected readonly list = inject(ServerListStore);
   protected readonly creating = signal(false);
   protected readonly createError = signal<string | null>(null);
   protected readonly inviteError = signal<string | null>(null);
@@ -43,7 +43,8 @@ export class HomePage {
   protected readonly byId = (server: ServerSummaryDto) => server.id;
 
   constructor() {
-    void this.loadServersAsync();
+    // Ao voltar para o início, confere a lista (alguém pode ter nos tirado de um servidor).
+    void this.list.refreshAsync();
   }
 
   protected async createAsync(): Promise<void> {
@@ -57,6 +58,7 @@ export class HomePage {
     this.createError.set(null);
     try {
       const server = await this.api.createServerAsync(this.serverName.value.trim());
+      void this.list.refreshAsync();
       // Vai direto para o canal padrão, pronto para entrar na voz.
       const [firstChannel] = server.channels;
       await this.router.navigate(firstChannel ? ['/s', server.id, 'c', firstChannel.id] : ['/s', server.id]);
@@ -77,13 +79,5 @@ export class HomePage {
 
     this.inviteError.set(null);
     await this.router.navigate(['/convite', code]);
-  }
-
-  private async loadServersAsync(): Promise<void> {
-    try {
-      this.servers.set(await this.api.listServersAsync());
-    } catch (error) {
-      this.serversError.set(errorMessage(error));
-    }
   }
 }

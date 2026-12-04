@@ -1,3 +1,5 @@
-:host { display: grid; gap: var(--pq-space-4); }
+:host { display: contents; }
+.hint { margin: 0; padding: var(--pq-space-4); font-size: .85rem; line-height: 1.4; color: var(--pq-text-muted); }
+.content { display: grid; gap: var(--pq-space-4); max-width: 1040px; padding: var(--pq-space-4); }
 form { display: grid; gap: 14px; }
 .title { margin: 0; font-size: 1.15rem; }

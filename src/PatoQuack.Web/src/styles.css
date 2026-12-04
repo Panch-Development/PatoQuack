@@ -12,6 +12,12 @@
   --pq-warning: #f0b232;
   --pq-danger: #da373c;
   --pq-on-warning: #1e1f22;
+  /* Colunas da tela logada: servidores, lateral (e rodapé da conta) e conteúdo. */
+  --pq-rail: #121214;
+  --pq-sidebar: #18181b;
+  --pq-panel: #1f1f23;
+  --pq-main: var(--pq-bg);
+  --pq-line: rgb(255 255 255 / .06);
   --pq-radius: 10px;
   --pq-radius-sm: 6px;
   --pq-space-1: 4px;
@@ -47,3 +53,19 @@ body {
 }
 .pq-input:focus { outline: none; border-color: var(--pq-accent); }
 .pq-input.ng-invalid.ng-touched { border-color: var(--pq-danger); }
+
+/*
+ * Blocos da tela logada (ver app.css): a página usa :host { display: contents } e põe um
+ * .pq-side (coluna dos canais) e um .pq-main (conteúdo); .pq-bar é a faixa de título de cada um.
+ */
+.pq-side {
+  grid-area: side; display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  background: var(--pq-sidebar);
+}
+.pq-main { grid-area: main; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.pq-bar {
+  flex: none; display: flex; align-items: center; gap: var(--pq-space-2); min-width: 0;
+  height: 48px; padding: 0 var(--pq-space-4); border-bottom: 1px solid var(--pq-line);
+}
+.pq-bar-title { margin: 0; font-size: 1rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pq-scroll { flex: 1; min-height: 0; overflow-y: auto; }

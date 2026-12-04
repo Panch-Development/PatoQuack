@@ -1,11 +1,36 @@
-.app {
+/*
+ * Tela logada: grade de tela cheia. A barra de servidores e o rodapé da conta são do app; cada
+ * página (host com display: contents) põe os próprios blocos nas áreas "side" (coluna dos canais)
+ * e "main" (conteúdo).
+ */
+.shell {
+  display: grid; height: 100vh; height: 100dvh; overflow: hidden;
+  grid-template-columns: 72px 240px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "rail side main"
+    "user user main";
+  background: var(--pq-main);
+}
+router-outlet { display: none; }
+.rail { grid-area: rail; }
+.user { grid-area: user; }
+
+@media (max-width: 720px) {
+  .shell {
+    height: auto; min-height: 100vh; min-height: 100dvh; overflow: visible;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "rail" "side" "main" "user";
+  }
+  .user { position: sticky; bottom: 0; z-index: 5; }
+}
+
+.guest {
   max-width: 1040px; margin: 0 auto; padding: 32px 16px;
   display: grid; gap: var(--pq-space-4);
 }
-.topbar { display: flex; align-items: center; justify-content: space-between; gap: var(--pq-space-3); flex-wrap: wrap; }
 .brand { display: flex; align-items: center; gap: var(--pq-space-2); }
 .brand h1 { margin: 0; font-size: 1.6rem; }
 .home-link { color: inherit; text-decoration: none; }
 .brand pq-badge { text-transform: uppercase; letter-spacing: .08em; }
-.account { display: flex; align-items: center; gap: var(--pq-space-2); min-width: 0; }
-.who { display: grid; min-width: 0; max-width: 180px; }

@@ -2,11 +2,13 @@ import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { Router, RouterLink, RouterOutlet } from '@angular/router';
 import { AuthStore } from './core/auth/auth.store';
 import { VoiceRoomStore } from './features/voice/data/voice-room.store';
-import { Avatar, Badge, Button, Label } from './shared/ui';
+import { ServerRail } from './layout/server-rail/server-rail';
+import { UserPanel } from './layout/user-panel/user-panel';
+import { Badge } from './shared/ui';
 
 @Component({
   selector: 'pq-root',
-  imports: [Avatar, Badge, Button, Label, RouterLink, RouterOutlet],
+  imports: [Badge, RouterLink, RouterOutlet, ServerRail, UserPanel],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './app.html',
   styleUrl: './app.css',
